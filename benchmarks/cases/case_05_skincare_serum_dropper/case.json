@@ -1,0 +1,19 @@
+{
+  "case_id": "case_05_skincare_serum_dropper",
+  "title": "Emerald Glass Skincare Serum Dropper Reveal",
+  "track": "procedural_from_ref",
+  "product_name": "botanical_emerald_serum",
+  "product_category": "cosmetics_skincare",
+  "prompt": "Create a 9-second (216 frames @ 24fps, 1280x720) clean commercial 3D pre-vis for an emerald glass skincare serum dropper bottle (~0.13m tall) resting on an architectural dark-stone plinth matching the attached reference: emerald-tinted cylindrical glass bottle with luminous golden serum core, minimalist white front label, brushed silver ribbed collar, satin white dropper bulb, and clear glass pipette. Frames 1-90: smooth 3/4 studio orbit. Frames 91-216: dropper cap rotates and lifts vertically (+Z) to reveal the suspended glass pipette cleanly. Ensure Cycles + I2V readiness.",
+  "reference_images": [
+    {
+      "path": "ref_serum_sheet.png",
+      "role": "product_hero",
+      "notes": "Match emerald glass bottle, golden serum interior, white label, silver collar, and white rubber bulb."
+    }
+  ],
+  "expected_checks": {
+    "min_readiness_score": 0.8,
+    "require_cycles_ready": true
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "case_id": "case_06_camera_lens_asset_exploded",
+  "title": "Cinema Prime Lens Multi-Part Asset Exploded Showcase",
+  "track": "asset_conditioned",
+  "product_name": "cinema_prime_50mm_lens",
+  "product_category": "photography_optics",
+  "asset_source": "assets/cinema_lens.obj",
+  "prompt": "Inspect and import the multi-part cinema lens OBJ asset (~0.14m tall) and produce a 9-second (216 frames @ 24fps, 1280x720) precision optical commercial matching the attached lighting mood reference: dark anodized studio backdrop with subtle warm amber and cool optical rim accents. Frames 1-96: dramatic low-key 3/4 hero orbit around the assembled lens. Frames 97-216: smooth axial exploded separation lifting Lens_Focus_Ring, Lens_Aperture_Ring, and Lens_Front_Element_Hood cleanly above Lens_Mount_Barrel while rotating Lens_Focus_Ring slightly.",
+  "reference_images": [
+    {
+      "path": "ref_lens_mood.png",
+      "role": "lighting_mood",
+      "notes": "Match dark obsidian studio mood with crisp warm amber and cool optical-coating rim accents."
+    }
+  ],
+  "expected_checks": {
+    "require_cycles_ready": true
+  }
+}

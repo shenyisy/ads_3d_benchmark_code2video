@@ -1,0 +1,517 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Code2Video 3D Commercial Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">3D</div>
+        <div>
+          <div class="brand-title">Code2Video Commercial Studio</div>
+          <div class="brand-sub">Blender 5.3 Pre-vis · Downstream Readiness · 5×5 BARS Critic · Colab Cycles</div>
+        </div>
+      </div>
+
+      <nav class="nav-tabs" role="tablist">
+        <button class="nav-tab active" data-tab="jobs">Jobs &amp; Lookdev</button>
+        <button class="nav-tab" data-tab="create">+ New Job</button>
+        <button class="nav-tab" data-tab="benchmarks">Benchmark Suite <span id="badge-case-count" class="pill-count">0</span></button>
+        <button class="nav-tab" data-tab="leaderboard">Leaderboard <span id="badge-run-count" class="pill-count">0</span></button>
+      </nav>
+
+      <div class="status-strip">
+        <span id="health-blender" class="status-chip">Blender …</span>
+        <span id="health-model" class="status-chip">Model …</span>
+        <button id="btn-tasks-drawer" class="status-chip clickable">Tasks: <strong id="active-task-count">0</strong></button>
+      </div>
+    </header>
+
+    <!-- TAB 1: JOBS & LOOKDEV INSPECTOR -->
+    <main id="tab-jobs" class="tab-panel active">
+      <div class="studio-grid">
+        <!-- Left Rail: Jobs List -->
+        <aside class="sidebar">
+          <div class="sidebar-header">
+            <input id="job-search" type="search" placeholder="Filter jobs or products…" />
+            <button id="btn-refresh-jobs" class="btn-icon" title="Refresh jobs">↻</button>
+          </div>
+          <div id="job-list" class="job-list">
+            <div class="empty-state">Loading jobs…</div>
+          </div>
+        </aside>
+
+        <!-- Right Main Workspace -->
+        <section class="workspace" id="job-workspace">
+          <div class="empty-state large">Select a job from the left rail to inspect revisions, renders, readiness telemetry, Vision Critic scores, and diffs.</div>
+        </section>
+      </div>
+    </main>
+
+    <!-- TAB 2: CREATE NEW COMMERCIAL JOB -->
+    <main id="tab-create" class="tab-panel">
+      <div class="spec-container">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>Create Commercial 3D Ad Job</h2>
+              <span class="muted">Choose your workflow: AI Smart Parse from a full commercial brief (with intent &amp; parameter confirmation) or Simple Scene + Manual Form.</span>
+            </div>
+            <div class="flex-row" style="flex-wrap:wrap">
+              <label class="btn btn-cyan" style="cursor:pointer">
+                ↑ Import Brand Spec (.json/.yaml/.md)
+                <input id="import-spec-file" type="file" accept=".json,.yaml,.yml,.md,.txt" style="display:none" />
+              </label>
+              <button type="button" id="btn-export-spec" class="btn">↓ Export Spec JSON</button>
+            </div>
+          </div>
+
+          <!-- Dual-Mode Customer Interaction Switcher -->
+          <div class="mode-switcher" role="tablist">
+            <button type="button" class="mode-card active" data-create-mode="smart_parse">
+              <div class="mode-card-title">Mode 1 · 智能提示词解析与确认 (Smart Parse &amp; Confirm)</div>
+              <div class="mode-card-sub">输入完整商业视频提示词（含场景、目标、像素、运镜、色彩、光滑度与质量要求）→ 小模型自动拆解并映射到下方参数表单 → 您确认意图无误或微调后再启动生成。</div>
+            </button>
+            <button type="button" class="mode-card" data-create-mode="manual_form">
+              <div class="mode-card-title">Mode 2 · 简单场景描述 + 手动配置参数 (Quick Scene + Manual Form)</div>
+              <div class="mode-card-sub">只需简要描述产品与场景，直接选用品牌 Preset 或在下方参数表单勾选像素、运镜、色彩、光滑度与 Gate 约束 → 确认 OK 即刻生产。</div>
+            </button>
+          </div>
+          <div id="spec-import-feedback" class="muted" style="margin:8px 0"></div>
+
+          <form id="create-job-form" class="form-stack">
+            <!-- Mode 1 Smart Parse Block -->
+            <div id="smart-parse-panel" class="spec-group" style="border-color:rgba(226,169,59,0.4)">
+              <div class="card-header" style="margin-bottom:8px">
+                <span class="spec-group-title" style="margin:0">Step 1 · 输入完整广告生成提示词 → 智能抽取结构化参数</span>
+                <div class="flex-row">
+                  <span id="extractor-model-badge" class="badge cycles">Extractor: …</span>
+                  <button type="button" id="btn-load-sample-brief" class="btn">Load Sample Brief</button>
+                </div>
+              </div>
+              <textarea id="smart-brief-input" rows="4" placeholder="例如：为品牌 Atelier Amber 制作一条 10秒、1920x1080、24fps 的暗黑奢华香水瓶商业广告。主体为镜面抛光厚壁琥珀水晶玻璃瓶（高0.16m，主色 #E08E26，拉丝香槟金瓶盖 #E2C058，深炭黑背景 #14171D）。先 3/4 低机位环绕，随后平滑推近并垂直提盖露出雾化喷头。必须包含黑底金框前铭牌，禁止地面过曝发灰或非自发光液体冲白，Vision Critic 评分不低于 4.2。"></textarea>
+              <div class="flex-row" style="margin-top:10px;justify-content:space-between;flex-wrap:wrap">
+                <div class="flex-row">
+                  <button type="button" id="btn-extract-spec" class="btn btn-primary">✨ 智能拆解并映射到下方参数表单</button>
+                  <span id="extract-status" class="muted"></span>
+                </div>
+              </div>
+
+              <!-- Intent & Parameter Confirmation Card (shown after extraction) -->
+              <div id="intent-confirm-card" class="intent-confirm-card hidden">
+                <div class="card-header" style="margin-bottom:8px">
+                  <strong style="color:var(--accent)">Step 2 · 请核对系统理解的意图与映射参数（可直接修改下方表单）</strong>
+                  <span id="extracted-by-badge" class="badge pass"></span>
+                </div>
+                <div class="two-col" style="gap:10px">
+                  <div class="kpi-card">
+                    <div class="kpi-label">理解的场景 (Understood Scene)</div>
+                    <div id="intent-scene-summary" style="font-size:13px;margin-top:4px"></div>
+                  </div>
+                  <div class="kpi-card">
+                    <div class="kpi-label">理解的成片目标 (Understood Video Goal)</div>
+                    <div id="intent-video-goal" style="font-size:13px;margin-top:4px"></div>
+                  </div>
+                </div>
+                <div style="margin-top:8px">
+                  <span class="muted">已从提示词抽取并映射的字段：</span>
+                  <div id="intent-extracted-fields" class="job-meta-row" style="margin-top:4px"></div>
+                </div>
+                <div id="intent-assumptions-wrap" class="hidden" style="margin-top:8px">
+                  <span class="muted" style="color:var(--amber)">自动补全的默认假设（如不符合预期请直接修改下方表单）：</span>
+                  <ul id="intent-assumptions-list" class="assumptions-list"></ul>
+                </div>
+              </div>
+            </div>
+
+            <!-- Mode 2 Quick Presets Bar (visible in Manual Mode) -->
+            <div id="manual-presets-bar" class="flex-row hidden" style="flex-wrap:wrap">
+              <span class="muted">Quick Brand Presets:</span>
+              <button type="button" class="btn btn-preset" data-preset="luxury_fragrance_dark">Luxury Fragrance (16:9)</button>
+              <button type="button" class="btn btn-preset" data-preset="consumer_tech_sleek">Consumer Tech (16:9 FHD)</button>
+              <button type="button" class="btn btn-preset" data-preset="clean_skincare_vertical">Clean Skincare (9:16 Vertical)</button>
+            </div>
+
+            <label class="field">
+              <span id="create-prompt-label">Scene Creative Description (auto-filled after Smart Parse, or type directly in Mode 2)</span>
+              <textarea id="create-prompt" rows="3" required placeholder="e.g. Showcase our flagship amber crystal perfume flacon with dramatic studio rim lighting and magnetic cap reveal…"></textarea>
+            </label>
+
+            <!-- Structured Commercial Control Groups -->
+            <div class="two-col">
+              <!-- Group 1: Deliverable & Format -->
+              <div class="spec-group">
+                <div class="spec-group-title">1. Deliverable &amp; Pixels (Hard Gate)</div>
+                <div class="spec-grid-2">
+                  <label class="field">
+                    <span>Aspect &amp; Resolution</span>
+                    <select id="spec-aspect">
+                      <option value="16:9_hd">16:9 HD (1280×720)</option>
+                      <option value="16:9_fhd">16:9 Full HD (1920×1080)</option>
+                      <option value="9:16_vertical">9:16 Vertical (1080×1920)</option>
+                      <option value="1:1_square">1:1 Square (1080×1080)</option>
+                      <option value="4:5_social">4:5 Social (1080×1350)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Framerate (FPS)</span>
+                    <select id="spec-fps">
+                      <option value="24">24 fps (Cinematic)</option>
+                      <option value="30">30 fps (Broadcast / Social)</option>
+                      <option value="60">60 fps (Ultra-Smooth Tech)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Duration: <strong id="spec-duration-val">10.0s (240f)</strong></span>
+                    <input id="spec-duration" type="range" min="4" max="15" step="1" value="10" />
+                  </label>
+                  <label class="field">
+                    <span>Safe Framing Margin: <strong id="spec-margin-val">85%</strong></span>
+                    <input id="spec-margin" type="range" min="0.70" max="0.95" step="0.05" value="0.85" />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Group 2: Motion & Camera -->
+              <div class="spec-group">
+                <div class="spec-group-title">2. Motion &amp; Camera Choreography</div>
+                <div class="spec-grid-2">
+                  <label class="field">
+                    <span>Camera Movement</span>
+                    <select id="spec-camera">
+                      <option value="orbit_then_push_in">3/4 Orbit → Hero Push-In</option>
+                      <option value="hero_orbit_34">Low Hero 3/4 Orbit</option>
+                      <option value="macro_push_in">Macro Detail Push-In</option>
+                      <option value="turntable_360">360° Turntable Showcase</option>
+                      <option value="low_angle_sweep">Dramatic Low-Angle Sweep</option>
+                      <option value="static_packshot">Static Packshot</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Product Action</span>
+                    <select id="spec-action">
+                      <option value="cap_lift_reveal">Cap / Dropper Lift Reveal</option>
+                      <option value="lid_open_rise">Hinged Lid Open &amp; Rise</option>
+                      <option value="exploded_assembly">Exploded Assembly Separation</option>
+                      <option value="turntable_spin">Turntable Product Spin</option>
+                      <option value="articulated_pivot">Articulated Arm / Hinge Pivot</option>
+                      <option value="none_hero_still">None (Hero Still)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Motion Pacing</span>
+                    <select id="spec-pacing">
+                      <option value="luxury_slow">Luxury Slow (Ease-In/Out)</option>
+                      <option value="balanced_commercial">Balanced Commercial</option>
+                      <option value="energetic_tech">Energetic Tech</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Focal Length (mm)</span>
+                    <input id="spec-lens" type="number" min="24" max="105" value="42" />
+                  </label>
+                </div>
+              </div>
+
+              <!-- Group 3: Brand Color & Mood -->
+              <div class="spec-group">
+                <div class="spec-group-title">3. Color System &amp; Mood Envelope</div>
+                <div class="spec-grid-2">
+                  <label class="field">
+                    <span>Color Mood</span>
+                    <select id="spec-mood">
+                      <option value="dark_luxury">Dark Luxury Studio</option>
+                      <option value="bright_minimal_studio">Bright Minimal High-Key</option>
+                      <option value="warm_editorial">Warm Editorial</option>
+                      <option value="cool_tech_cyber">Cool Tech / Cyber</option>
+                      <option value="natural_organic">Natural Organic</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>AgX Contrast Look</span>
+                    <select id="spec-look">
+                      <option value="AgX - Medium High Contrast">AgX - Medium High Contrast</option>
+                      <option value="AgX - High Contrast">AgX - High Contrast</option>
+                      <option value="AgX - Punchy">AgX - Punchy</option>
+                      <option value="AgX - Base Contrast">AgX - Base Contrast</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="color-picker-row">
+                  <label class="color-chip-field">
+                    <span>Primary</span>
+                    <div class="flex-row">
+                      <input id="spec-color-primary" type="color" value="#E08E26" />
+                      <input id="spec-hex-primary" type="text" value="#E08E26" class="mono" />
+                    </div>
+                  </label>
+                  <label class="color-chip-field">
+                    <span>Accent</span>
+                    <div class="flex-row">
+                      <input id="spec-color-accent" type="color" value="#E2C058" />
+                      <input id="spec-hex-accent" type="text" value="#E2C058" class="mono" />
+                    </div>
+                  </label>
+                  <label class="color-chip-field">
+                    <span>Backdrop</span>
+                    <div class="flex-row">
+                      <input id="spec-color-backdrop" type="color" value="#14171D" />
+                      <input id="spec-hex-backdrop" type="text" value="#14171D" class="mono" />
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Group 4: Surface Smoothness & Materiality -->
+              <div class="spec-group">
+                <div class="spec-group-title">4. Surface Smoothness &amp; Material Craft</div>
+                <div class="spec-grid-2">
+                  <label class="field">
+                    <span>Hero Material Class</span>
+                    <select id="spec-mat-class">
+                      <option value="crystal_glass_liquid">Crystal Glass &amp; Liquid</option>
+                      <option value="brushed_metal">Brushed Titanium / Gold Metal</option>
+                      <option value="matte_anodized">Matte Anodized Aluminum</option>
+                      <option value="glossy_ceramic">Glossy Ceramic / Lacquer</option>
+                      <option value="soft_touch_polymer">Soft-Touch Polymer</option>
+                      <option value="mixed_luxury">Mixed Luxury Assembly</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Smoothness Preset</span>
+                    <select id="spec-smoothness">
+                      <option value="mirror_gloss">Mirror Gloss (Roughness 0.04)</option>
+                      <option value="satin_brushed" selected>Satin Brushed (Roughness 0.22)</option>
+                      <option value="velvet_matte">Velvet Matte (Roughness 0.48)</option>
+                      <option value="architectural_rough">Architectural Rough (0.72)</option>
+                      <option value="custom">Custom Roughness</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Roughness Target: <strong id="spec-roughness-val">0.22</strong></span>
+                    <input id="spec-roughness" type="range" min="0.00" max="1.00" step="0.02" value="0.22" />
+                  </label>
+                  <label class="field">
+                    <span>Metallic Finish</span>
+                    <select id="spec-metallic">
+                      <option value="accent_trim">Accent Trim Only</option>
+                      <option value="full_metal">Full Metal Body</option>
+                      <option value="none">Non-Metallic</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- Group 5: Lighting, Brand Identity & Hard Quality Gates -->
+            <div class="spec-group">
+              <div class="spec-group-title">5. Lighting Rig, Brand Identity &amp; Hard Gate Thresholds</div>
+              <div class="four-col">
+                <label class="field">
+                  <span>Lighting Rig</span>
+                  <select id="spec-lighting">
+                    <option value="three_point_luxury">3-Point Luxury Studio</option>
+                    <option value="dramatic_rim_silhouette">Dramatic Rim Silhouette</option>
+                    <option value="softbox_high_key">Softbox High-Key</option>
+                    <option value="warm_tungsten_cafe">Warm Tungsten Editorial</option>
+                    <option value="dual_neon_tech">Dual Rim Tech</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>DOF / Focus Policy</span>
+                  <select id="spec-dof">
+                    <option value="tack_sharp_off">Tack-Sharp (DOF Off)</option>
+                    <option value="subtle_deep_f11">Subtle Deep (f/11+)</option>
+                    <option value="macro_shallow_f4">Macro Shallow (f/4)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Brand Name</span>
+                  <input id="spec-brand-name" type="text" value="Studio Brand" />
+                </label>
+                <label class="field">
+                  <span>Target Height (m)</span>
+                  <input id="spec-height-m" type="number" min="0.02" max="15" step="0.01" placeholder="e.g. 0.16" />
+                </label>
+              </div>
+              <div class="four-col" style="margin-top:10px">
+                <label class="field">
+                  <span>Min Lights Gate</span>
+                  <input id="spec-min-lights" type="number" min="1" max="12" value="3" />
+                </label>
+                <label class="field">
+                  <span>Min Vertices Gate</span>
+                  <input id="spec-min-verts" type="number" min="100" max="50000" step="100" value="400" />
+                </label>
+                <label class="field">
+                  <span>Min PBR Ratio Gate</span>
+                  <input id="spec-min-pbr" type="number" min="0.5" max="1.0" step="0.05" value="0.90" />
+                </label>
+                <label class="field">
+                  <span>Min Critic Score Gate</span>
+                  <input id="spec-min-critic" type="number" min="1.0" max="5.0" step="0.1" value="4.0" />
+                </label>
+              </div>
+              <div class="two-col" style="margin-top:10px">
+                <label class="field">
+                  <span>Mandatory Brand Elements (one per line)</span>
+                  <textarea id="spec-mandatory" rows="2" placeholder="thick beveled crystal glass&#10;brushed gold magnetic cap"></textarea>
+                </label>
+                <label class="field">
+                  <span>Forbidden Taboos (one per line)</span>
+                  <textarea id="spec-forbidden" rows="2" placeholder="washed-out grey studio floor&#10;chalky emissive liquid"></textarea>
+                </label>
+              </div>
+            </div>
+
+            <!-- Live Compiled Directive Preview -->
+            <div class="spec-group">
+              <div class="card-header" style="margin-bottom:8px">
+                <span class="spec-group-title" style="margin:0">Compiled Commercial Directive &amp; Hard Gate Preview</span>
+                <button type="button" id="btn-compile-preview" class="btn">Refresh Preview</button>
+              </div>
+              <pre id="compiled-prompt-preview" class="code-box" style="max-height:190px">Click "Refresh Preview" or adjust any control to preview the compiled Agent instruction…</pre>
+            </div>
+
+            <!-- Execution & Critic Provider Controls -->
+            <div class="form-row">
+              <label class="field">
+                <span>Render Mode</span>
+                <select id="create-mode">
+                  <option value="preview">preview (Fast 720p keyframes + Critic)</option>
+                  <option value="final">final (Preview + Critic + Full MP4)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Generator Model (Gemini)</span>
+                <input id="create-gen-model" type="text" placeholder="default from .env" />
+              </label>
+              <label class="field">
+                <span>Vision Critic Provider</span>
+                <select id="create-critic-provider">
+                  <option value="">Default from .env</option>
+                  <option value="gemini">Gemini</option>
+                  <option value="unsloth">Unsloth Studio (Native Local Qwen / DeepSeek)</option>
+                  <option value="openai">OpenAI (GPT-4o / 4.1)</option>
+                  <option value="qwen_local">Local Qwen (Unsloth Studio)</option>
+                  <option value="deepseek">DeepSeek (API / Local Unsloth)</option>
+                  <option value="openai_compatible">OpenAI-Compatible Custom</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="form-row">
+              <label class="field">
+                <span>Vision Critic Model</span>
+                <input id="create-critic-model" type="text" placeholder="default from .env" />
+              </label>
+              <label class="field">
+                <span>Critic Base URL (Unsloth / OpenAI)</span>
+                <input id="create-critic-base-url" type="text" placeholder="e.g. http://127.0.0.1:8888/v1" />
+              </label>
+              <label class="field">
+                <span>API Dialect (OpenAI / Unsloth)</span>
+                <select id="create-critic-api-mode">
+                  <option value="chat_completions">Chat Completions (/v1/chat/completions)</option>
+                  <option value="responses">Responses API (/v1/responses)</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="flex-row">
+              <button type="button" id="btn-test-critic" class="btn btn-cyan">Test Critic Endpoint</button>
+              <span id="critic-probe-result" class="muted"></span>
+            </div>
+
+            <div class="field">
+              <span>Reference Images (PNG / JPEG / WEBP, optional)</span>
+              <div id="drop-zone" class="drop-zone">
+                <input id="create-files" type="file" accept=".png,.jpg,.jpeg,.webp" multiple />
+                <div class="drop-zone-label">Drop product hero sheets, material boards, or lighting mood images here — or click to browse</div>
+              </div>
+              <div id="selected-files-list" class="selected-files"></div>
+            </div>
+
+            <!-- Explicit Customer Confirmation Gate -->
+            <div class="confirm-bar">
+              <label class="confirm-checkbox">
+                <input id="confirm-spec-ok" type="checkbox" />
+                <span id="confirm-spec-label">✓ 我已核对并确认意图理解与上述所有参数/Gate约束无误，可以开始生成任务</span>
+              </label>
+              <div class="form-actions">
+                <button id="btn-launch-job" type="submit" class="btn btn-primary" disabled>Launch Autonomous Generation</button>
+                <span id="create-job-feedback" class="muted"></span>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </main>
+
+    <!-- TAB 3: BENCHMARK SUITE -->
+    <main id="tab-benchmarks" class="tab-panel">
+      <div class="section-bar">
+        <div class="filter-pills" id="track-filters">
+          <button class="pill active" data-track="">All Tracks</button>
+          <button class="pill" data-track="procedural_from_ref">Track A · Procedural from Ref</button>
+          <button class="pill" data-track="asset_conditioned">Track B · Asset-Conditioned</button>
+          <button class="pill" data-track="incremental_edit">Track C · Incremental Edit</button>
+        </div>
+        <div class="section-actions">
+          <select id="bench-run-mode">
+            <option value="preview">Mode: preview</option>
+            <option value="final">Mode: final</option>
+          </select>
+          <button id="btn-run-all-bench" class="btn btn-primary">Run Entire Suite</button>
+        </div>
+      </div>
+      <div id="benchmark-grid" class="benchmark-grid">
+        <div class="empty-state">Loading benchmark cases…</div>
+      </div>
+    </main>
+
+    <!-- TAB 4: LEADERBOARD & HISTORICAL RUNS -->
+    <main id="tab-leaderboard" class="tab-panel">
+      <div class="section-bar">
+        <div class="flex-row">
+          <label class="muted">Benchmark Run:</label>
+          <select id="run-selector"></select>
+        </div>
+        <button id="btn-refresh-runs" class="btn">↻ Refresh Runs</button>
+      </div>
+      <div id="leaderboard-content" class="leaderboard-content">
+        <div class="empty-state">Loading benchmark runs…</div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Live Tasks Drawer -->
+  <aside id="tasks-drawer" class="drawer hidden">
+    <div class="drawer-header">
+      <h3>Background Tasks</h3>
+      <button id="btn-close-tasks" class="btn-icon">✕</button>
+    </div>
+    <div id="tasks-list" class="tasks-list">
+      <div class="empty-state">No tasks launched in this session.</div>
+    </div>
+  </aside>
+
+  <!-- Image Lightbox Modal -->
+  <div id="lightbox" class="lightbox hidden">
+    <div class="lightbox-inner">
+      <div class="lightbox-bar">
+        <span id="lightbox-caption"></span>
+        <button id="btn-close-lightbox" class="btn-icon">✕</button>
+      </div>
+      <img id="lightbox-img" src="" alt="Preview" />
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

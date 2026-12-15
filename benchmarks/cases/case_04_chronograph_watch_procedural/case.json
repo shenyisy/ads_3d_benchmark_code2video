@@ -1,0 +1,24 @@
+{
+  "case_id": "case_04_chronograph_watch_procedural",
+  "title": "Luxury Titanium Chronograph Watch Multi-Ref Commercial",
+  "track": "procedural_from_ref",
+  "product_name": "atelier_chrono_titanium",
+  "product_category": "luxury_watch",
+  "prompt": "Create a 10-second (240 frames @ 24fps, 1280x720) luxury commercial 3D pre-vis for a mechanical titanium chronograph watch mounted on a sleek obsidian stand (~0.10m total height, ~0.045m case diameter) matching the attached hero and material finish references: brushed titanium case, rose-gold beveled bezel and crown, deep midnight-blue sunburst dial with three recessed subdials, sapphire crystal cover, and dark matte leather strap. Frames 1-100: macro low-angle sweep across the rose-gold bezel and dial. Frames 101-240: smooth hero turntable orbit while the chronograph hands sweep continuously. Ensure Cycles + I2V readiness.",
+  "reference_images": [
+    {
+      "path": "ref_watch_hero.png",
+      "role": "product_hero",
+      "notes": "Match circular titanium case, rose-gold bezel, midnight-blue dial, subdials, and obsidian display stand."
+    },
+    {
+      "path": "ref_watch_material.png",
+      "role": "material_finish",
+      "notes": "Match fine brushed titanium grain, warm rose-gold satin finish, and deep midnight-blue metallic dial tone."
+    }
+  ],
+  "expected_checks": {
+    "min_readiness_score": 0.8,
+    "require_cycles_ready": true
+  }
+}

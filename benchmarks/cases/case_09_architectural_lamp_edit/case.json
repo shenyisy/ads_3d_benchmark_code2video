@@ -1,0 +1,20 @@
+{
+  "case_id": "case_09_architectural_lamp_edit",
+  "title": "Articulated Architectural Desk Lamp + Finish & Rim Edit",
+  "track": "incremental_edit",
+  "product_name": "cantilever_studio_lamp",
+  "product_category": "industrial_lighting",
+  "prompt": "Create an 8-second (192 frames @ 24fps, 1280x720) commercial 3D pre-vis for a matte-black and brushed-brass articulated cantilever desk lamp (~0.42m tall) matching the attached reference: weighted circular matte-black base, vertical stem, brushed-brass pivot joints, cantilevered upper arm, and cylindrical shade casting a warm tungsten pool of light onto the dark studio desk. Frames 1-84: smooth architectural 3/4 orbit; frames 85-192: upper cantilever arm pivots smoothly downward while camera pushes into a hero close-up. Ensure Cycles + I2V readiness.",
+  "edit_prompt": "Keep the lamp geometry and arm articulation intact; use patch_job_script to (1) switch the brushed-brass pivot joints in setup_materials to satin titanium silver and (2) add a crisp cool cyan-blue rim kicker light in setup_stage_and_lighting for sharper silhouette separation. Re-verify with Critic and render final MP4.",
+  "reference_images": [
+    {
+      "path": "ref_lamp_sheet.png",
+      "role": "product_hero",
+      "notes": "Match matte-black cantilever silhouette, brushed-brass joints, and warm desk light pool."
+    }
+  ],
+  "expected_checks": {
+    "require_cycles_ready": true,
+    "max_diff_ratio": 0.4
+  }
+}

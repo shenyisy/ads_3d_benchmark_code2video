@@ -1,0 +1,79 @@
+{
+  "run_id": "run_20261213_133005",
+  "suite_dir": "/Users/hike/Documents/my_project/ads_3d_benchmark_code2video/benchmarks/cases",
+  "generator_model": "gemini-4-hydrogen",
+  "critic_model": "gemini-4-hydrogen",
+  "mode": "final",
+  "timestamp": "2026-12-13T05:30:05+00:00",
+  "total_cases": 1,
+  "exec_pass_rate": 1.0,
+  "readiness_pass_rate": 1.0,
+  "critic_pass_rate": 1.0,
+  "avg_readiness_score": 1.0,
+  "avg_overall_score": 4.6,
+  "results": [
+    {
+      "case_id": "case_01_perfume_bottle_procedural",
+      "title": "Luxury Amber Perfume Bottle Commercial Pre-vis",
+      "track": "procedural_from_ref",
+      "job_id": "20261213_133009_e93b",
+      "final_revision": "rev_004",
+      "status": "passed",
+      "error": null,
+      "syntax_ok": true,
+      "exec_success": true,
+      "exec_attempts": 4,
+      "blend_valid": true,
+      "mp4_valid": true,
+      "video_metadata": {
+        "valid": true,
+        "codec_name": "h264",
+        "width": 1280,
+        "height": 720,
+        "r_frame_rate": "24/1",
+        "duration": 10.0,
+        "nb_frames": 240
+      },
+      "cycles_ready": true,
+      "i2v_ready": null,
+      "overall_ready": true,
+      "readiness_score": 1.0,
+      "objects_in_camera_view_ratio": 1.0,
+      "min_camera_view_ratio": 1.0,
+      "motion_detected": true,
+      "pbr_material_ratio": 1.0,
+      "downstream_readiness": {
+        "cycles_ready": true,
+        "i2v_ready": null,
+        "overall_ready": true,
+        "readiness_score": 1.0,
+        "checks": {
+          "scale_sanity": true,
+          "material_pbr_sanity": true,
+          "scene_hygiene": true,
+          "framing_sanity": true,
+          "motion_sanity": true,
+          "exposure_sanity": null
+        },
+        "warnings": [],
+        "failures": []
+      },
+      "diff_changed_lines": 0,
+      "diff_ratio": 0.0,
+      "critic_passed": true,
+      "critic_overall_score": 4.6,
+      "critic_min_score": 4,
+      "critic_scores": {
+        "reference_and_design_fidelity": 4,
+        "framing_and_composition": 5,
+        "lighting_and_materials": 4,
+        "motion_and_temporal_coherence": 5,
+        "geometry_and_downstream_readiness": 5
+      },
+      "critic_model": "gemini-4-hydrogen",
+      "critic_rounds": 2,
+      "score_delta": 0.6,
+      "elapsed_seconds": 605.33
+    }
+  ]
+}

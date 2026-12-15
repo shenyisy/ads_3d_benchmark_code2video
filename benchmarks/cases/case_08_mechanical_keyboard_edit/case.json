@@ -1,0 +1,20 @@
+{
+  "case_id": "case_08_mechanical_keyboard_edit",
+  "title": "CNC Aluminum 65% Mechanical Keyboard + Keycap Accent Edit",
+  "track": "incremental_edit",
+  "product_name": "graphite_65_mechanical_kb",
+  "product_category": "consumer_electronics",
+  "prompt": "Create an 8-second (192 frames @ 24fps, 1280x720) commercial 3D pre-vis for an anodized dark-graphite CNC aluminum 65% mechanical keyboard (~0.32m wide) matching the attached reference: chamfered aluminum case, brushed brass bottom accent bar, sculpted matte-charcoal keycap rows, and warm amber ESC/Enter accent keycaps. Frames 1-96: low macro sweep across the keycap rows; frames 97-192: smooth 3/4 hero pull-back revealing the full deck and brass accent bar. Ensure Cycles + I2V readiness.",
+  "edit_prompt": "Keep the CNC aluminum chassis and camera choreography intact; use patch_job_script to (1) change the accent keycaps in setup_materials from warm amber to anodized crimson red and (2) add a subtle sequential floating wave lift on the top keycap row during frames 97-192 in animate_scene. Re-verify with Critic and render final MP4.",
+  "reference_images": [
+    {
+      "path": "ref_keyboard_hero.png",
+      "role": "product_hero",
+      "notes": "Match dark-graphite 65% chassis proportions, brass bar, and amber ESC/Enter accents."
+    }
+  ],
+  "expected_checks": {
+    "require_cycles_ready": true,
+    "max_diff_ratio": 0.4
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "case_id": "case_07_espresso_machine_asset_hero",
+  "title": "Countertop Espresso Machine Multi-Part Asset Commercial",
+  "track": "asset_conditioned",
+  "product_name": "barista_steel_espresso",
+  "product_category": "kitchen_appliance",
+  "asset_source": "assets/espresso_machine.obj",
+  "prompt": "Inspect and import the multi-part countertop espresso machine OBJ asset (~0.34m tall) and produce a 9-second (216 frames @ 24fps, 1280x720) cafe-luxury studio commercial matching the attached warm tungsten lighting mood reference: brushed stainless steel reflections, rich dark-espresso backdrop, and grounded tabletop shadows. Frames 1-100: sweeping 3/4 hero orbit across Espresso_Main_Body and Espresso_Drip_Tray. Frames 101-216: camera pushes in smoothly while Espresso_Portafilter lifts and locks cleanly into Espresso_Group_Head.",
+  "reference_images": [
+    {
+      "path": "ref_espresso_mood.png",
+      "role": "lighting_mood",
+      "notes": "Match warm tungsten cafe-luxury highlights on brushed steel and dark walnut tones."
+    }
+  ],
+  "expected_checks": {
+    "require_cycles_ready": true
+  }
+}

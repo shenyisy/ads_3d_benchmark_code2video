@@ -1,0 +1,19 @@
+{
+  "case_id": "case_03_speaker_asset_commercial",
+  "title": "Smart Speaker Imported Multi-Part Asset Commercial",
+  "track": "asset_conditioned",
+  "product_name": "cylinder_smart_speaker",
+  "product_category": "smart_home_audio",
+  "asset_source": "assets/smart_speaker.obj",
+  "prompt": "Inspect and import the multi-part smart speaker OBJ asset and produce an 8-second (192 frames @ 24fps, 1280x720) commercial product reveal matching the attached studio lighting mood reference: deep slate studio backdrop, subtle cyan rim light glow, smooth camera hero orbit (frames 1-96), followed by an exploded assembly separation (frames 97-192) lifting Speaker_Acoustic_Grille and Speaker_Glow_Ring cleanly above Speaker_Base_Chassis.",
+  "reference_images": [
+    {
+      "path": "ref_studio_mood.png",
+      "role": "lighting_mood",
+      "notes": "Match dark moody studio backdrop and cool cyan top halo rim light accent."
+    }
+  ],
+  "expected_checks": {
+    "require_cycles_ready": true
+  }
+}

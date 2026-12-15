@@ -1,0 +1,10 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.DS_Store
+jobs/
+assets/library/
+*.crash.txt
+.pytest_cache/

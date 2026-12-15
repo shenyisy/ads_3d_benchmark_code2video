@@ -1,0 +1,20 @@
+{
+  "case_id": "case_02_earbuds_case_edit",
+  "title": "Wireless Earbuds Charging Case Commercial + Targeted Edit",
+  "track": "incremental_edit",
+  "product_name": "studio_earbuds_pro",
+  "product_category": "audio_wearable",
+  "prompt": "Create an 8-second (192 frames @ 24fps, 1280x720) commercial 3D pre-vis for matte slate wireless earbuds and charging case matching the attached reference: hinged charging case (~0.07m wide), silver rim trim, and two white earbuds with warm copper accent rings. Frames 1-80: smooth 3/4 orbit around closed case; frames 81-192: upper lid rotates open smoothly and both earbuds rise upward cleanly. Ensure Cycles + I2V readiness.",
+  "edit_prompt": "Keep the charging case geometry and animation intact, use patch_job_script to (1) add a warm gold rim light accent in setup_stage_and_lighting and (2) increase the earbuds' final vertical lift height by 40% in animate_scene. Re-verify with Critic and render final MP4.",
+  "reference_images": [
+    {
+      "path": "ref_earbuds_sheet.png",
+      "role": "product_hero",
+      "notes": "Match matte slate case proportions, white buds, and copper ring accents."
+    }
+  ],
+  "expected_checks": {
+    "require_cycles_ready": true,
+    "max_diff_ratio": 0.45
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "case_id": "case_01_perfume_bottle_procedural",
+  "title": "Luxury Amber Perfume Bottle Commercial Pre-vis",
+  "track": "procedural_from_ref",
+  "product_name": "amber_atelier_flacon",
+  "product_category": "fragrance_bottle",
+  "prompt": "Create a 10-second (240 frames @ 24fps, 1280x720) luxury commercial 3D pre-vis for an amber glass perfume bottle matching the attached reference sheet: dark studio cyclorama, beveled glass bottle body with amber core and front dark-gold label plaque, brushed gold atomizer neck, and magnetic brushed gold cap. Frames 1-100: low hero 3/4 studio orbit. Frames 101-240: smooth camera push-in while the brushed gold cap lifts straight upward smoothly above the atomizer neck. Ensure real-world meter scale (~0.16m tall), Principled BSDF materials, and clean Cycles + I2V readiness.",
+  "reference_images": [
+    {
+      "path": "ref_perfume_sheet.png",
+      "role": "product_hero",
+      "notes": "Match amber glass silhouette, black/gold front plaque, brushed gold cap, and color swatches."
+    }
+  ],
+  "expected_checks": {
+    "min_readiness_score": 0.8,
+    "require_cycles_ready": true
+  }
+}
