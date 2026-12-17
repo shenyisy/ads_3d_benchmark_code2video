@@ -384,7 +384,8 @@
                 <span>Render Mode</span>
                 <select id="create-mode">
                   <option value="preview">preview (Fast 720p keyframes + Critic)</option>
-                  <option value="final">final (Preview + Critic + Full MP4)</option>
+                  <option value="final">final (Preview + Critic + Full Local MP4)</option>
+                  <option value="colab_cycles">colab_cycles (Preview + Critic → Push to Colab Free Tier T4 GPU)</option>
                 </select>
               </label>
               <label class="field">
@@ -509,6 +510,101 @@
         <button id="btn-close-lightbox" class="btn-icon">✕</button>
       </div>
       <img id="lightbox-img" src="" alt="Preview" />
+    </div>
+  </div>
+
+  <!-- Push to Google Colab Free Tier (T4 GPU) Modal -->
+  <div id="colab-modal" class="lightbox hidden">
+    <div class="card" style="width:min(680px,94vw);max-height:90vh;overflow-y:auto;margin:0">
+      <div class="card-header">
+        <div>
+          <h3>🚀 Push to Google Colab Free Tier (Tesla T4 GPU Cycles)</h3>
+          <div id="colab-modal-subtitle" class="muted">Configure Cycles path-tracing parameters, open Colab Free Tier, and import the rendered MP4 back.</div>
+        </div>
+        <button id="btn-close-colab-modal" class="btn-icon" type="button">✕</button>
+      </div>
+
+      <div class="spec-group" style="margin-bottom:12px;border-color:rgba(56,189,248,0.45)">
+        <div class="card-header" style="margin-bottom:8px">
+          <span class="spec-group-title" style="margin:0">⚡ Option A · Direct Push &amp; Render via Official Colab CLI (Free Tier T4 GPU)</span>
+          <span id="colab-cli-status-badge" class="badge">Checking CLI…</span>
+        </div>
+        <div id="colab-cli-status-msg" class="muted" style="font-size:12.5px;margin-bottom:10px"></div>
+        <div class="flex-row" style="gap:10px;flex-wrap:wrap">
+          <button id="btn-colab-auth-start" type="button" class="btn btn-cyan hidden">🔐 Sign In to Google Colab</button>
+          <button id="btn-colab-cli-run" type="button" class="btn btn-primary">⚡ Direct Push &amp; Render on Colab T4 GPU</button>
+          <button id="btn-colab-cli-refresh" type="button" class="btn">↻ Recheck Auth</button>
+          <button id="btn-colab-auth-logout" type="button" class="btn hidden">Sign Out</button>
+        </div>
+
+        <!-- Inline 2-Step Google OAuth2 Sign-In Box -->
+        <div id="colab-auth-box" class="intent-confirm-card hidden" style="margin-top:10px">
+          <div style="font-size:13px;font-weight:600;color:var(--accent);margin-bottom:8px">Google Colab OAuth2 Sign-In (2 Quick Steps)</div>
+          <div class="flex-row" style="gap:10px;flex-wrap:wrap;margin-bottom:10px">
+            <a id="link-colab-auth-url" class="btn btn-cyan" href="#" target="_blank" rel="noopener">↗ 1. Open Google Authorization Page</a>
+            <span class="muted" style="font-size:12px">Approve access with your Google account, then copy the authorization code shown.</span>
+          </div>
+          <div class="flex-row" style="gap:8px;flex-wrap:wrap">
+            <input id="colab-auth-code-input" type="text" placeholder="Paste Google authorization code here…" style="flex:1;min-width:240px" />
+            <button id="btn-colab-auth-submit" type="button" class="btn btn-primary">✓ 2. Complete Sign-In</button>
+          </div>
+        </div>
+
+        <div id="colab-cli-feedback" class="muted" style="margin-top:8px"></div>
+      </div>
+
+      <div class="spec-group" style="margin-bottom:12px">
+        <div class="spec-group-title">Render Settings &amp; Option B · Manual Colab Notebook (.ipynb)</div>
+        <div class="spec-grid-2">
+          <label class="field">
+            <span>Target Resolution</span>
+            <select id="colab-res">
+              <option value="1920x1080">16:9 Full HD (1920×1080)</option>
+              <option value="1280x720">16:9 HD Fast (1280×720)</option>
+              <option value="1080x1920">9:16 Vertical (1080×1920)</option>
+              <option value="1080x1080">1:1 Square (1080×1080)</option>
+              <option value="match">Match Scene Resolution</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Cycles Samples (OptiX + Denoise)</span>
+            <select id="colab-samples">
+              <option value="auto">Auto T4 Pacing (32–64 adaptive)</option>
+              <option value="64">64 samples (High Quality)</option>
+              <option value="48">48 samples (Balanced)</option>
+              <option value="32">32 samples (Fast Free Tier)</option>
+            </select>
+          </label>
+        </div>
+        <div class="flex-row" style="margin-top:10px;gap:16px;flex-wrap:wrap">
+          <label class="flex-row" style="gap:6px;cursor:pointer">
+            <input id="colab-upgrade-glass" type="checkbox" checked />
+            <span>Upgrade Glass &amp; Liquid Shaders for Cycles</span>
+          </label>
+          <label class="flex-row" style="gap:6px;cursor:pointer">
+            <input id="colab-save-drive" type="checkbox" />
+            <span>Also save MP4 to Google Drive (<code>/MyDrive/Code2Video_Renders</code>)</span>
+          </label>
+        </div>
+        <div class="flex-row" style="margin-top:14px;flex-wrap:wrap;gap:10px">
+          <a id="btn-colab-download-nb" class="btn btn-primary" href="#" download>↓ 1. Download Configured .ipynb</a>
+          <a class="btn btn-cyan" href="https://colab.research.google.com/#create=true" target="_blank" rel="noopener">↗ 2. Open Google Colab (Upload &amp; Run on T4 GPU)</a>
+        </div>
+        <ol class="muted" style="margin:10px 0 0 18px;font-size:12.5px;line-height:1.55">
+          <li>Click <strong>Download Configured .ipynb</strong> (bundles your exact <code>final.blend</code>, <code>cycles_render_entry.py</code>, frame range, and FPS).</li>
+          <li>In Colab, click <strong>File → Upload notebook</strong>, select <strong>Runtime → Change runtime type → T4 GPU</strong> (Free Tier), then click <strong>Runtime → Run all</strong>.</li>
+          <li>When rendering completes, Colab automatically downloads the Cycles MP4 (and saves to Drive if checked).</li>
+        </ol>
+      </div>
+
+      <div class="spec-group">
+        <div class="spec-group-title">Step 2 · Import Rendered Colab Cycles MP4 Back into This Revision</div>
+        <div class="flex-row" style="gap:10px;flex-wrap:wrap">
+          <input id="colab-upload-mp4-input" type="file" accept=".mp4,video/mp4" />
+          <button id="btn-colab-upload-mp4" type="button" class="btn btn-primary">↑ Upload Cycles MP4 to Studio</button>
+        </div>
+        <div id="colab-upload-feedback" class="muted" style="margin-top:8px"></div>
+      </div>
     </div>
   </div>
 

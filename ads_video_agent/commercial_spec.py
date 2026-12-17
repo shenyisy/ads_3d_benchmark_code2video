@@ -9,6 +9,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from . import metrics_config
+
 MAX_PIXEL_AREA = 1920 * 1080
 MAX_FRAMES = 360
 
@@ -178,6 +180,7 @@ class GateConstraints(BaseModel):
 
     require_cycles_ready: bool = True
     require_i2v_ready: bool = True
+    require_critic_evaluation: bool = True
     min_pbr_ratio: float = Field(default=0.90, ge=0.50, le=1.0)
     min_vertex_count: int = Field(default=400, ge=100, le=50000)
     min_critic_overall_score: float = Field(default=4.0, ge=1.0, le=5.0)
@@ -564,6 +567,7 @@ def compile_commercial_prompt(user_prompt: str, spec: CommercialAdSpec) -> str:
         "6. HARD QUALITY GATES:",
         f"   - Cycles Ready: {g.require_cycles_ready} | I2V Ready: {g.require_i2v_ready}",
         f"   - Min PBR Ratio: >= {g.min_pbr_ratio:.2f} | Min Foreground Vertices: >= {g.min_vertex_count}",
+        "   - Phase 1 L2 Deterministic Gates: zero rigid-rigid BVH mesh interpenetration (M11), flush plinth/floor contact <= 0.5mm gap & <= 0.1mm slip (M10), smooth TRACK_TO camera trajectory <= 2.0% / <= 1.5 deg heading (M01), and frame-accurate shot keyframes <= 2 frames (M06)",
         f"   - Vision Critic Pass Gate: overall >= {g.min_critic_overall_score:.1f}, min criterion >= {g.min_critic_criterion_score}, forbid_critical={g.forbid_critical_issues}, forbid_major={g.forbid_major_issues}",
     ]
     if spec.mandatory_elements:
@@ -697,6 +701,73 @@ def evaluate_spec_gates(
     else:
         checks["exposure_mood_gate"] = None
 
+    # Phase 1 Deterministic L2 Gates (only evaluated when telemetry includes phase1_metrics)
+    phase1 = telemetry.get("phase1_metrics")
+    if isinstance(phase1, dict) and phase1:
+        core_gates = metrics_config.get_core_gates()
+        m11 = phase1.get("M11_collision") or {}
+        if m11.get("evaluated"):
+            pen_count = int(m11.get("bvh_penetration_count", 0))
+            max_pen = int(core_gates.get("M11_bvh_mesh_penetrations_max", 0))
+            col_ok = pen_count <= max_pen
+            checks["collision_safety_gate"] = col_ok
+            if not col_ok:
+                failures.append(
+                    f"M11 BVH interpenetration gate failed (count={pen_count}, max_depth={m11.get('max_penetration_depth_mm')}mm)."
+                )
+        else:
+            checks["collision_safety_gate"] = None
+
+        m10 = phase1.get("M10_contact") or {}
+        if m10.get("support_surface_found"):
+            gap_mm = float(m10.get("contact_vertical_gap_mm", 0.0))
+            slip_mm = float(m10.get("contact_tangential_slip_mm", 0.0))
+            max_gap = float(core_gates.get("M10_contact_vertical_gap_mm_max", 0.5))
+            max_slip = float(core_gates.get("M10_contact_tangential_slip_mm_max", 0.1))
+            con_ok = gap_mm <= max_gap and slip_mm <= max_slip
+            checks["contact_placement_gate"] = con_ok
+            if not con_ok:
+                failures.append(
+                    f"M10 contact gate failed (gap={gap_mm:.3f}mm vs <= {max_gap}mm, slip={slip_mm:.3f}mm vs <= {max_slip}mm)."
+                )
+        else:
+            checks["contact_placement_gate"] = None
+
+        m01 = phase1.get("M01_camera") or {}
+        traj_err = m01.get("camera_trajectory_error_pct")
+        head_err = m01.get("camera_heading_error_deg")
+        if traj_err is not None and head_err is not None:
+            max_traj = float(core_gates.get("M01_camera_trajectory_error_pct_max", 2.0))
+            max_head = float(core_gates.get("M01_camera_heading_error_deg_max", 1.5))
+            cam_ok = float(traj_err) <= max_traj and float(head_err) <= max_head
+            checks["camera_trajectory_gate"] = cam_ok
+            if not cam_ok:
+                failures.append(
+                    f"M01 camera trajectory gate failed (traj_err={traj_err}% vs <= {max_traj}%, heading_err={head_err} deg vs <= {max_head} deg)."
+                )
+        else:
+            checks["camera_trajectory_gate"] = False
+            failures.append("M01 camera trajectory gate failed: missing active camera.")
+
+        m06 = phase1.get("M06_timing") or {}
+        ev_err = m06.get("event_timing_error_frames")
+        cut_err = m06.get("cut_timing_error_frames")
+        in_range = bool(m06.get("keyframes_within_range", False))
+        max_ev = int(core_gates.get("M06_event_timing_error_frames_max", 2))
+        max_cut = int(core_gates.get("M06_cut_timing_error_frames_max", 0))
+        tim_ok = (
+            in_range
+            and ev_err is not None
+            and int(ev_err) <= max_ev
+            and cut_err is not None
+            and int(cut_err) <= max_cut
+        )
+        checks["timing_alignment_gate"] = tim_ok
+        if not tim_ok:
+            failures.append(
+                f"M06 timing gate failed (event_err={ev_err} vs <= {max_ev}f, cut_err={cut_err} vs <= {max_cut}f, in_range={in_range})."
+            )
+
     # Critic gate (when critic report is provided)
     if critic_report:
         overall = float(critic_report.get("overall_score", 0.0))
@@ -717,7 +788,14 @@ def evaluate_spec_gates(
                 f"min={min_s} vs >= {spec.gates.min_critic_criterion_score}, critical={has_crit}, major={has_major})."
             )
     else:
-        checks["critic_score_gate"] = None
+        has_rendered_output = bool(
+            (isinstance(frame_stats, list) and frame_stats) or telemetry.get("video_path")
+        )
+        if spec.gates.require_critic_evaluation and has_rendered_output:
+            checks["critic_score_gate"] = False
+            failures.append("Mandatory Vision Critic stage has not been executed yet.")
+        else:
+            checks["critic_score_gate"] = None
 
     evaluated = [v for v in checks.values() if v is not None]
     score = round(sum(1 for v in evaluated if v) / len(evaluated), 3) if evaluated else 0.0

@@ -12,6 +12,7 @@ import asyncio
 import base64
 import json
 import os
+import subprocess
 import tempfile
 import time
 import uuid
@@ -26,7 +27,15 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from ads_video_agent import blender_tools, commercial_spec, critic_tools, job_store, spec_extractor
+from ads_video_agent import (
+    blender_tools,
+    colab_cli_runner,
+    commercial_spec,
+    critic_tools,
+    job_store,
+    metrics_config,
+    spec_extractor,
+)
 from benchmarks.evaluator import summarize_benchmark_run
 from benchmarks.runner import _extract_job_id_from_events, _run_single_case_live, load_benchmark_cases
 
@@ -48,12 +57,41 @@ class ApprovalRequest(BaseModel):
 
 class ReviseJobRequest(BaseModel):
     edit_prompt: str = Field(..., min_length=3)
-    mode: str = Field(default="preview", pattern="^(preview|final)$")
+    mode: str = Field(default="preview", pattern="^(preview|final|colab_cycles)$")
     generator_model: str | None = None
     critic_provider: str | None = None
     critic_model: str | None = None
     critic_base_url: str | None = None
     critic_api_mode: str | None = None
+
+
+class RenderVideoRequest(BaseModel):
+    render_engine: str = Field(default="BLENDER_EEVEE", pattern="^(BLENDER_EEVEE|CYCLES)$")
+    samples: int | None = Field(default=None, ge=16, le=128)
+    require_critic: bool = True
+
+
+class ColabCliRenderRequest(BaseModel):
+    width: int | None = Field(default=None, ge=320, le=1920)
+    height: int | None = Field(default=None, ge=320, le=1920)
+    fps: int | None = Field(default=None, ge=12, le=60)
+    samples: str = Field(default="auto")
+    upgrade_glass: bool = True
+    gpu: str = Field(default="T4", pattern="^(T4|L4|G4|A100|H100)$")
+    require_critic: bool = True
+
+
+class RunCriticRequest(BaseModel):
+    provider: str | None = None
+    model: str | None = None
+    base_url: str | None = None
+    api_mode: str | None = None
+    focus_notes: str = ""
+
+
+class ColabAuthSubmitRequest(BaseModel):
+    auth_session_id: str = Field(..., min_length=3)
+    code: str = Field(..., min_length=4)
 
 
 class RunBenchmarkRequest(BaseModel):
@@ -98,7 +136,20 @@ def _safe_resolve_under(base_dir: Path, rel_path: str) -> Path:
     return candidate
 
 
-def _build_colab_notebook_bytes(job_id: str, rev: str, blend_path: Path) -> bytes:
+def _build_colab_notebook_bytes(
+    job_id: str,
+    rev: str,
+    blend_path: Path,
+    *,
+    width: int = 1920,
+    height: int = 1080,
+    fps: int = 24,
+    frame_start: int = 1,
+    frame_end: int = 240,
+    samples: str = "auto",
+    upgrade_glass: bool = True,
+    save_to_drive: bool = False,
+) -> bytes:
     """Build a self-contained Colab Free Tier (T4 GPU) Cycles .ipynb for a revision's final.blend."""
     entry_src = (
         DEFAULT_CYCLES_ENTRY.read_text(encoding="utf-8")
@@ -106,7 +157,28 @@ def _build_colab_notebook_bytes(job_id: str, rev: str, blend_path: Path) -> byte
         else "raise RuntimeError('cycles_render_entry.py not found')\n"
     )
     blend_b64 = base64.b64encode(blend_path.read_bytes()).decode("ascii")
-    out_mp4 = f"/content/{job_id}_{rev}_cycles_1080p.mp4"
+    out_mp4 = f"/content/{job_id}_{rev}_cycles_{width}x{height}.mp4"
+    glass_flag = ', "--upgrade-cycles-glass"' if upgrade_glass else ""
+    only_frames_arg = f"{int(frame_start)},{int(frame_end)}"
+    preview_fn_start = f"frame_{int(frame_start):04d}.png"
+    preview_fn_end = f"frame_{int(frame_end):04d}.png"
+
+    if samples == "auto":
+        samples_logic = [
+            "samples = 64 if sec_per_frame <= 4.0 else (48 if sec_per_frame <= 7.0 else 32)",
+            "thresh = 0.015 if samples == 64 else 0.02",
+        ]
+        preview_samples = "64"
+    else:
+        try:
+            s_int = max(16, min(int(samples), 256))
+        except ValueError:
+            s_int = 64
+        samples_logic = [
+            f"samples = {s_int}",
+            "thresh = 0.015 if samples >= 64 else 0.02",
+        ]
+        preview_samples = str(s_int)
 
     def _md(text: str) -> dict[str, Any]:
         return {"cell_type": "markdown", "metadata": {}, "source": [line + "\n" for line in text.splitlines()]}
@@ -122,7 +194,9 @@ def _build_colab_notebook_bytes(job_id: str, rev: str, blend_path: Path) -> byte
 
     cell1 = (
         f"# Code2Video Cycles T4 GPU Render — `{job_id}` / `{rev}`\n\n"
-        "Select **`Runtime -> Change runtime type -> T4 GPU`** (Colab Free Tier) and run all cells."
+        f"- **Target**: `{width}x{height}` @ `{fps} fps` (frames `{frame_start}..{frame_end}`), Cycles samples=`{samples}`, glass_upgrade=`{upgrade_glass}`, save_to_drive=`{save_to_drive}`\n"
+        "- Select **`Runtime -> Change runtime type -> T4 GPU`** (Colab Free Tier) and click **`Runtime -> Run all`**.\n"
+        "- After completion, upload the downloaded MP4 back into Studio UI (**Push to Colab -> Step 2: Import Rendered Colab MP4**)."
     )
     cell2 = "\n".join(
         [
@@ -173,26 +247,40 @@ def _build_colab_notebook_bytes(job_id: str, rev: str, blend_path: Path) -> byte
             'preview_dir = Path("/content/preview_cycles")',
             "preview_dir.mkdir(parents=True, exist_ok=True)",
             "t0 = time.monotonic()",
-            'subprocess.run(["/content/blender/blender", "-b", BLEND_FILE, "--python", "/content/cycles_render_entry.py", "--", "--output-dir", str(preview_dir), "--width", "1920", "--height", "1080", "--samples", "64", "--adaptive-threshold", "0.015", "--only-frames", "1,240", "--upgrade-cycles-glass"], check=True)',
+            f'subprocess.run(["/content/blender/blender", "-b", BLEND_FILE, "--python", "/content/cycles_render_entry.py", "--", "--output-dir", str(preview_dir), "--width", "{width}", "--height", "{height}", "--samples", "{preview_samples}", "--adaptive-threshold", "0.015", "--only-frames", "{only_frames_arg}"{glass_flag}], check=True)',
             "sec_per_frame = (time.monotonic() - t0) / 2.0",
             'print(f"Preview done: ~{sec_per_frame:.2f}s/frame")',
-            'for fn in ("frame_0001.png", "frame_0240.png"):',
+            f'for fn in ({preview_fn_start!r}, {preview_fn_end!r}):',
             "    if (preview_dir / fn).is_file(): display(Image(filename=str(preview_dir / fn), width=720))",
         ]
     )
-    cell5 = "\n".join(
+    cell5_lines = [
+        "import shutil, subprocess",
+        "from pathlib import Path",
+        *samples_logic,
+        "Path(FRAMES_DIR).mkdir(parents=True, exist_ok=True)",
+        f'subprocess.run(["/content/blender/blender", "-b", BLEND_FILE, "--python", "/content/cycles_render_entry.py", "--", "--output-dir", FRAMES_DIR, "--width", "{width}", "--height", "{height}", "--samples", str(samples), "--adaptive-threshold", str(thresh), "--skip-existing"{glass_flag}], check=True)',
+        f'subprocess.run(["ffmpeg", "-y", "-v", "warning", "-framerate", "{fps}", "-start_number", "{frame_start}", "-i", f"{{FRAMES_DIR}}/frame_%04d.png", "-c:v", "libx264", "-preset", "slow", "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart", OUTPUT_MP4], check=True)',
+    ]
+    if save_to_drive:
+        cell5_lines.extend(
+            [
+                "from google.colab import drive",
+                'drive.mount("/content/drive")',
+                'drive_dir = Path("/content/drive/MyDrive/Code2Video_Renders")',
+                "drive_dir.mkdir(parents=True, exist_ok=True)",
+                'drive_out = drive_dir / Path(OUTPUT_MP4).name',
+                "shutil.copy2(OUTPUT_MP4, drive_out)",
+                'print("Saved to Google Drive:", drive_out)',
+            ]
+        )
+    cell5_lines.extend(
         [
-            "import subprocess",
-            "from pathlib import Path",
-            "samples = 64 if sec_per_frame <= 4.0 else (48 if sec_per_frame <= 7.0 else 32)",
-            "thresh = 0.015 if samples == 64 else 0.02",
-            "Path(FRAMES_DIR).mkdir(parents=True, exist_ok=True)",
-            'subprocess.run(["/content/blender/blender", "-b", BLEND_FILE, "--python", "/content/cycles_render_entry.py", "--", "--output-dir", FRAMES_DIR, "--width", "1920", "--height", "1080", "--samples", str(samples), "--adaptive-threshold", str(thresh), "--skip-existing", "--upgrade-cycles-glass"], check=True)',
-            'subprocess.run(["ffmpeg", "-y", "-v", "warning", "-framerate", "24", "-i", f"{FRAMES_DIR}/frame_%04d.png", "-c:v", "libx264", "-preset", "slow", "-crf", "17", "-pix_fmt", "yuv420p", "-movflags", "+faststart", OUTPUT_MP4], check=True)',
             "from google.colab import files",
             "files.download(OUTPUT_MP4)",
         ]
     )
+    cell5 = "\n".join(cell5_lines)
 
     nb = {
         "nbformat": 4,
@@ -227,6 +315,13 @@ def create_app(
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+    @app.middleware("http")
+    async def _no_cache_static(request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store, must-revalidate"
+        return response
+
     tasks_state: dict[str, dict[str, Any]] = {}
 
     def _list_runs_raw() -> list[dict[str, Any]]:
@@ -252,7 +347,14 @@ def create_app(
         index_path = STATIC_DIR / "index.html"
         if not index_path.is_file():
             raise HTTPException(status_code=404, detail="Studio UI frontend not found.")
-        return HTMLResponse(index_path.read_text(encoding="utf-8"))
+        html = index_path.read_text(encoding="utf-8")
+        app_js = STATIC_DIR / "app.js"
+        styles_css = STATIC_DIR / "styles.css"
+        js_v = int(app_js.stat().st_mtime) if app_js.is_file() else 1
+        css_v = int(styles_css.stat().st_mtime) if styles_css.is_file() else 1
+        html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_v}"')
+        html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={js_v}"')
+        return HTMLResponse(html, headers={"Cache-Control": "no-store, must-revalidate"})
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
@@ -276,10 +378,12 @@ def create_app(
 
         critic_cfg = critic_tools.resolve_critic_config()
         ext_cfg = spec_extractor.resolve_extractor_config()
+        colab_cli_available = colab_cli_runner.resolve_colab_bin() is not None
         return {
             "status": "ok",
             "blender_available": blender_ok,
             "blender_bin": blender_bin,
+            "colab_cli_available": colab_cli_available,
             "api_key_configured": api_key_configured,
             "default_generator_model": os.getenv("GEMINI_MODEL", "gemini-4-hydrogen"),
             "default_critic_provider": critic_cfg.provider,
@@ -293,6 +397,39 @@ def create_app(
             "benchmark_run_count": len(runs),
             "active_tasks": sum(1 for t in tasks_state.values() if t["status"] == "running"),
         }
+
+    @app.get("/api/metrics/config")
+    async def get_metrics_config() -> dict[str, Any]:
+        return metrics_config.get_metrics_overview()
+
+    @app.get("/api/colab/status")
+    async def get_colab_cli_status() -> dict[str, Any]:
+        return await asyncio.to_thread(colab_cli_runner.check_colab_cli_status)
+
+    @app.post("/api/colab/auth/start")
+    async def start_colab_auth() -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(colab_cli_runner.start_colab_auth_flow)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/colab/auth/submit")
+    async def submit_colab_auth(body: ColabAuthSubmitRequest) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(
+                colab_cli_runner.submit_colab_auth_code,
+                body.auth_session_id,
+                body.code,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/colab/auth/logout")
+    async def logout_colab_auth() -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(colab_cli_runner.sign_out_colab_cli)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/critic/test-connection")
     async def test_critic_connection(body: CriticProbeRequest) -> dict[str, Any]:
@@ -618,22 +755,480 @@ def create_app(
         return FileResponse(target, filename=target.name)
 
     @app.get("/api/jobs/{job_id}/revisions/{rev}/colab-notebook")
-    async def export_colab_notebook(job_id: str, rev: str) -> Response:
+    async def export_colab_notebook(
+        job_id: str,
+        rev: str,
+        width: int | None = Query(default=None, ge=320, le=1920),
+        height: int | None = Query(default=None, ge=320, le=1920),
+        fps: int | None = Query(default=None, ge=12, le=60),
+        samples: str = Query(default="auto"),
+        upgrade_glass: bool = Query(default=True),
+        save_to_drive: bool = Query(default=False),
+    ) -> Response:
         try:
             valid_id = job_store.validate_identifier(job_id, "job_id")
             valid_rev = job_store.validate_identifier(rev, "revision")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        blend_path = resolved_jobs / valid_id / "revisions" / valid_rev / "final.blend"
+        rev_dir = resolved_jobs / valid_id / "revisions" / valid_rev
+        blend_path = rev_dir / "final.blend"
         if not blend_path.is_file():
             raise HTTPException(status_code=404, detail="final.blend not found for this revision.")
-        nb_bytes = _build_colab_notebook_bytes(valid_id, valid_rev, blend_path)
+
+        telemetry = job_store._read_json(rev_dir / "telemetry.json") or {}
+        plan = job_store._read_json(resolved_jobs / valid_id / "plan.json") or {}
+        fr = telemetry.get("frame_range")
+        if isinstance(fr, list) and len(fr) == 2:
+            f_start, f_end = int(fr[0]), int(fr[1])
+        else:
+            f_start, f_end = 1, int(plan.get("total_frames") or 240)
+
+        resolved_fps = int(fps or telemetry.get("fps") or plan.get("fps") or 24)
+        tel_res = telemetry.get("resolution") or plan.get("resolution") or [1920, 1080]
+        if width is not None and height is not None:
+            resolved_w, resolved_h = int(width), int(height)
+        elif isinstance(tel_res, list) and len(tel_res) == 2:
+            tw, th = int(tel_res[0]), int(tel_res[1])
+            # Default Colab target: upgrade 1280x720 -> 1920x1080 while preserving vertical/square aspect
+            if (tw, th) == (1280, 720):
+                resolved_w, resolved_h = 1920, 1080
+            else:
+                resolved_w, resolved_h = tw, th
+        else:
+            resolved_w, resolved_h = 1920, 1080
+
+        nb_bytes = _build_colab_notebook_bytes(
+            valid_id,
+            valid_rev,
+            blend_path,
+            width=resolved_w,
+            height=resolved_h,
+            fps=resolved_fps,
+            frame_start=f_start,
+            frame_end=f_end,
+            samples=samples,
+            upgrade_glass=upgrade_glass,
+            save_to_drive=save_to_drive,
+        )
         filename = f"colab_cycles_{valid_id}_{valid_rev}.ipynb"
         return Response(
             content=nb_bytes,
             media_type="application/x-ipynb+json",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
+
+    def _check_revision_critic_gate(valid_id: str, valid_rev: str) -> None:
+        rev_critic = job_store._read_json(
+            resolved_jobs / valid_id / "revisions" / valid_rev / "critic.json"
+        )
+        if rev_critic is None:
+            all_reps = job_store.list_critic_reports(job_id=valid_id, jobs_root=resolved_jobs)
+            rev_critic = all_reps[-1] if all_reps else None
+        if rev_critic is None:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Mandatory Vision Critic stage required before final video / Colab GPU render on "
+                    f"{valid_id}/{valid_rev}. Click 'Run Vision Critic' first."
+                ),
+            )
+        passed = bool(rev_critic.get("passed", False))
+        next_act = str(rev_critic.get("next_action") or "")
+        if not passed and next_act not in {
+            "render_final",
+            "handoff_downstream_early_stop",
+            "max_rounds_reached",
+        }:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Vision Critic gate blocked final render on {valid_id}/{valid_rev} "
+                    f"(score={rev_critic.get('overall_score')}, next_action={next_act or 'revise_and_repreview'}). "
+                    "Fix structural issues and re-run Vision Critic first."
+                ),
+            )
+
+    @app.post("/api/jobs/{job_id}/revisions/{rev}/run-critic")
+    async def run_revision_critic(
+        job_id: str,
+        rev: str,
+        body: RunCriticRequest | None = None,
+    ) -> dict[str, Any]:
+        """Run the mandatory Vision Critic evaluation on a revision's preview keyframes."""
+        try:
+            valid_id = job_store.validate_identifier(job_id, "job_id")
+            valid_rev = job_store.validate_identifier(rev, "revision")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        rev_dir = resolved_jobs / valid_id / "revisions" / valid_rev
+        preview_dir = rev_dir / "preview"
+        pngs = sorted(preview_dir.glob("frame_*.png")) if preview_dir.is_dir() else []
+        if not pngs:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Revision '{valid_rev}' has no preview PNG frames to critique.",
+            )
+
+        req = body or RunCriticRequest()
+        task_id = f"crit_{uuid.uuid4().hex[:8]}"
+        task_rec: dict[str, Any] = {
+            "task_id": task_id,
+            "kind": "run_critic",
+            "status": "running",
+            "job_id": valid_id,
+            "revision": valid_rev,
+            "created_at": _utc_now(),
+            "updated_at": _utc_now(),
+            "events": [
+                f"Running mandatory Vision Critic on {valid_id}/{valid_rev} ({len(pngs)} preview frame(s))."
+            ],
+            "error": None,
+        }
+        tasks_state[task_id] = task_rec
+
+        async def _run_critic() -> None:
+            try:
+                res = await critic_tools._evaluate_preview_with_critic_impl(
+                    job_id=valid_id,
+                    revision=valid_rev,
+                    focus_notes=req.focus_notes,
+                    jobs_root=resolved_jobs,
+                    provider=(req.provider or "").strip() or None,
+                    model=(req.model or "").strip() or None,
+                    base_url=(req.base_url or "").strip() or None,
+                    api_mode=(req.api_mode or "").strip() or None,
+                )
+                if res.get("status") != "success":
+                    raise RuntimeError(res.get("error_summary") or "Vision Critic failed.")
+                rep = res.get("report") or {}
+                task_rec["events"].append(
+                    f"Critic completed: overall={rep.get('overall_score')}/5.0, "
+                    f"passed={rep.get('passed')}, next_action={rep.get('next_action')}."
+                )
+                task_rec["critic_report"] = rep
+                task_rec["status"] = "completed"
+                task_rec["updated_at"] = _utc_now()
+            except Exception as exc:
+                task_rec["status"] = "failed"
+                task_rec["error"] = f"{type(exc).__name__}: {exc}"
+                task_rec["updated_at"] = _utc_now()
+
+        asyncio.create_task(_run_critic())
+        return {
+            "task_id": task_id,
+            "job_id": valid_id,
+            "revision": valid_rev,
+            "status": "running",
+        }
+
+    @app.post("/api/jobs/{job_id}/revisions/{rev}/render-video")
+    async def render_revision_video(
+        job_id: str,
+        rev: str,
+        body: RenderVideoRequest | None = None,
+    ) -> dict[str, Any]:
+        """Synthesize full final.mp4 directly from an existing revision's scene.py in the background."""
+        try:
+            valid_id = job_store.validate_identifier(job_id, "job_id")
+            valid_rev = job_store.validate_identifier(rev, "revision")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        rev_dir = resolved_jobs / valid_id / "revisions" / valid_rev
+        script_path = rev_dir / "scene.py"
+        if not script_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Revision '{valid_rev}' scene.py not found for job '{valid_id}'.",
+            )
+
+        req = body or RenderVideoRequest()
+        if req.require_critic:
+            _check_revision_critic_gate(valid_id, valid_rev)
+        task_id = f"vid_{uuid.uuid4().hex[:8]}"
+        task_rec: dict[str, Any] = {
+            "task_id": task_id,
+            "kind": "render_video",
+            "status": "running",
+            "job_id": valid_id,
+            "revision": valid_rev,
+            "mode": "final",
+            "render_engine": req.render_engine,
+            "created_at": _utc_now(),
+            "updated_at": _utc_now(),
+            "events": [f"Starting local {req.render_engine} MP4 render for {valid_id}/{valid_rev}."],
+            "error": None,
+        }
+        tasks_state[task_id] = task_rec
+
+        async def _run_video_render() -> None:
+            try:
+                blender_bin = blender_tools.resolve_blender_bin()
+                prior_tel = job_store._read_json(rev_dir / "telemetry.json") or {}
+                cmd = [
+                    blender_bin,
+                    "-b",
+                    "--factory-startup",
+                    "--python-exit-code",
+                    "1",
+                    "--python",
+                    str(blender_tools.RUNNER_PATH),
+                    "--",
+                    "--script",
+                    str(script_path),
+                    "--mode",
+                    "final",
+                ]
+                env = blender_tools.build_sandboxed_env(rev_dir, mode="final")
+                env["CODE2VIDEO_RENDER_ENGINE"] = req.render_engine
+                if req.samples is not None:
+                    env["CODE2VIDEO_FINAL_MAX_SAMPLES"] = str(req.samples)
+
+                lock = blender_tools._get_render_lock()
+                async with lock:
+                    proc = await asyncio.to_thread(
+                        subprocess.run,
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=blender_tools.FINAL_TIMEOUT_SEC,
+                        env=env,
+                    )
+
+                (rev_dir / "blender_final.log").write_text(
+                    f"=== STDOUT ===\n{proc.stdout}\n=== STDERR ===\n{proc.stderr}\n",
+                    encoding="utf-8",
+                )
+                if proc.returncode != 0:
+                    raise RuntimeError(
+                        blender_tools.extract_error_summary(proc.stdout, proc.stderr)
+                    )
+
+                # Preserve prior preview stats in telemetry.json so preview UI stays intact
+                new_tel = job_store._read_json(rev_dir / "telemetry.json") or {}
+                for prev_key in (
+                    "preview_frame_stats",
+                    "preview_frames_rendered",
+                    "preview_frames_non_blank",
+                    "preview_frame_source",
+                ):
+                    if new_tel.get(prev_key) is None and prior_tel.get(prev_key) is not None:
+                        new_tel[prev_key] = prior_tel[prev_key]
+                if prior_tel.get("downstream_readiness") and new_tel.get("downstream_readiness"):
+                    if new_tel["downstream_readiness"].get("i2v_ready") is None:
+                        new_tel["downstream_readiness"]["i2v_ready"] = prior_tel[
+                            "downstream_readiness"
+                        ].get("i2v_ready")
+                job_store._write_json(rev_dir / "telemetry.json", new_tel)
+
+                mp4_path = rev_dir / "final.mp4"
+                if not mp4_path.is_file() or mp4_path.stat().st_size < blender_tools.MIN_MP4_BYTES:
+                    raise RuntimeError("Blender completed but final.mp4 was missing or empty.")
+
+                video_meta = blender_tools.probe_mp4_metadata(mp4_path)
+                job_store.update_revision_meta(
+                    job_id=valid_id,
+                    revision=valid_rev,
+                    extra={
+                        "mode": "final",
+                        **({"video_metadata": video_meta} if video_meta is not None else {}),
+                    },
+                    jobs_root=resolved_jobs,
+                )
+                task_rec["events"].append(
+                    f"Rendered final.mp4 ({mp4_path.stat().st_size:,} bytes)."
+                )
+                task_rec["video_url"] = f"/api/jobs/{valid_id}/revisions/{valid_rev}/media/final.mp4"
+                task_rec["status"] = "completed"
+                task_rec["updated_at"] = _utc_now()
+            except Exception as exc:
+                task_rec["status"] = "failed"
+                task_rec["error"] = f"{type(exc).__name__}: {exc}"
+                task_rec["updated_at"] = _utc_now()
+
+        asyncio.create_task(_run_video_render())
+        return {
+            "task_id": task_id,
+            "job_id": valid_id,
+            "revision": valid_rev,
+            "status": "running",
+        }
+
+    @app.post("/api/jobs/{job_id}/revisions/{rev}/upload-cycles-video")
+    async def upload_cycles_video(
+        job_id: str,
+        rev: str,
+        file: UploadFile = File(...),
+    ) -> dict[str, Any]:
+        """Import a Colab Free Tier Cycles MP4 back into a job revision for side-by-side playback."""
+        try:
+            valid_id = job_store.validate_identifier(job_id, "job_id")
+            valid_rev = job_store.validate_identifier(rev, "revision")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        rev_dir = resolved_jobs / valid_id / "revisions" / valid_rev
+        if not rev_dir.is_dir():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Revision '{valid_rev}' not found for job '{valid_id}'.",
+            )
+
+        data = await file.read()
+        if not data or len(data) < 32:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty or too small.")
+        if len(data) > 250_000_000:
+            raise HTTPException(status_code=400, detail="Uploaded MP4 exceeds 250 MB limit.")
+        if data[4:8] != b"ftyp":
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid MP4 file: missing ISO BMFF 'ftyp' header.",
+            )
+
+        out_path = rev_dir / "final_cycles_1080p.mp4"
+        out_path.write_bytes(data)
+        video_meta = blender_tools.probe_mp4_metadata(out_path)
+        job_store.update_revision_meta(
+            job_id=valid_id,
+            revision=valid_rev,
+            extra={
+                "has_cycles_video": True,
+                **({"cycles_video_metadata": video_meta} if video_meta is not None else {}),
+            },
+            jobs_root=resolved_jobs,
+        )
+        return {
+            "status": "ok",
+            "job_id": valid_id,
+            "revision": valid_rev,
+            "filename": out_path.name,
+            "size_bytes": len(data),
+            "url": f"/api/jobs/{valid_id}/revisions/{valid_rev}/media/{out_path.name}",
+            "video_metadata": video_meta,
+        }
+
+    @app.post("/api/jobs/{job_id}/revisions/{rev}/render-colab-cli")
+    async def render_revision_via_colab_cli(
+        job_id: str,
+        rev: str,
+        body: ColabCliRenderRequest | None = None,
+    ) -> dict[str, Any]:
+        """Directly push final.blend to Google Colab Free Tier (T4 GPU) via `google-colab-cli`."""
+        try:
+            valid_id = job_store.validate_identifier(job_id, "job_id")
+            valid_rev = job_store.validate_identifier(rev, "revision")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        rev_dir = resolved_jobs / valid_id / "revisions" / valid_rev
+        blend_path = rev_dir / "final.blend"
+        if not blend_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"final.blend not found for {valid_id}/{valid_rev}.",
+            )
+
+        cli_status = await asyncio.to_thread(colab_cli_runner.check_colab_cli_status)
+        if not cli_status.get("installed"):
+            raise HTTPException(status_code=400, detail=cli_status.get("message") or "google-colab-cli not installed.")
+        if not cli_status.get("authenticated"):
+            raise HTTPException(
+                status_code=400,
+                detail=cli_status.get("message")
+                or f"Colab CLI not signed in. Run `{cli_status.get('auth_command', 'colab sessions')}` once in your terminal.",
+            )
+
+        req = body or ColabCliRenderRequest()
+        if req.require_critic:
+            _check_revision_critic_gate(valid_id, valid_rev)
+        telemetry = job_store._read_json(rev_dir / "telemetry.json") or {}
+        plan = job_store._read_json(resolved_jobs / valid_id / "plan.json") or {}
+        fr = telemetry.get("frame_range")
+        if isinstance(fr, list) and len(fr) == 2:
+            f_start, f_end = int(fr[0]), int(fr[1])
+        else:
+            f_start, f_end = 1, int(plan.get("total_frames") or 240)
+
+        resolved_fps = int(req.fps or telemetry.get("fps") or plan.get("fps") or 24)
+        tel_res = telemetry.get("resolution") or plan.get("resolution") or [1920, 1080]
+        if req.width is not None and req.height is not None:
+            resolved_w, resolved_h = int(req.width), int(req.height)
+        elif isinstance(tel_res, list) and len(tel_res) == 2:
+            tw, th = int(tel_res[0]), int(tel_res[1])
+            resolved_w, resolved_h = (1920, 1080) if (tw, th) == (1280, 720) else (tw, th)
+        else:
+            resolved_w, resolved_h = 1920, 1080
+
+        task_id = f"colab_{uuid.uuid4().hex[:8]}"
+        task_rec: dict[str, Any] = {
+            "task_id": task_id,
+            "kind": "render_colab_cli",
+            "status": "running",
+            "job_id": valid_id,
+            "revision": valid_rev,
+            "mode": "colab_cycles",
+            "gpu": req.gpu,
+            "created_at": _utc_now(),
+            "updated_at": _utc_now(),
+            "events": [
+                f"Queued Colab CLI {req.gpu} GPU Cycles render for {valid_id}/{valid_rev} "
+                f"({resolved_w}x{resolved_h} @ {resolved_fps}fps, frames {f_start}..{f_end})."
+            ],
+            "error": None,
+        }
+        tasks_state[task_id] = task_rec
+
+        def _on_progress(msg: str) -> None:
+            task_rec["events"].append(msg)
+            task_rec["updated_at"] = _utc_now()
+
+        async def _run_colab_cli() -> None:
+            try:
+                res = await asyncio.to_thread(
+                    colab_cli_runner.render_revision_on_colab_t4,
+                    rev_dir,
+                    width=resolved_w,
+                    height=resolved_h,
+                    fps=resolved_fps,
+                    frame_start=f_start,
+                    frame_end=f_end,
+                    samples=req.samples,
+                    upgrade_glass=req.upgrade_glass,
+                    gpu=req.gpu,
+                    on_progress=_on_progress,
+                )
+                video_meta = res.get("video_metadata")
+                job_store.update_revision_meta(
+                    job_id=valid_id,
+                    revision=valid_rev,
+                    extra={
+                        "has_cycles_video": True,
+                        **({"cycles_video_metadata": video_meta} if video_meta is not None else {}),
+                    },
+                    jobs_root=resolved_jobs,
+                )
+                task_rec["video_url"] = (
+                    f"/api/jobs/{valid_id}/revisions/{valid_rev}/media/final_cycles_1080p.mp4"
+                )
+                task_rec["events"].append(
+                    f"Completed Colab {req.gpu} Cycles render ({res['size_bytes']:,} bytes)."
+                )
+                task_rec["status"] = "completed"
+                task_rec["updated_at"] = _utc_now()
+            except Exception as exc:
+                task_rec["status"] = "failed"
+                task_rec["error"] = f"{type(exc).__name__}: {exc}"
+                task_rec["updated_at"] = _utc_now()
+
+        asyncio.create_task(_run_colab_cli())
+        return {
+            "task_id": task_id,
+            "job_id": valid_id,
+            "revision": valid_rev,
+            "gpu": req.gpu,
+            "status": "running",
+        }
 
     @app.get("/api/benchmarks/cases")
     async def list_benchmark_cases(track: str | None = Query(default=None)) -> dict[str, Any]:
@@ -722,8 +1317,11 @@ def create_app(
         notes: list[str] = Form(default=[]),
         files: list[UploadFile] = File(default=[]),
     ) -> dict[str, Any]:
-        if mode not in ("preview", "final"):
-            raise HTTPException(status_code=400, detail="mode must be 'preview' or 'final'.")
+        if mode not in ("preview", "final", "colab_cycles"):
+            raise HTTPException(
+                status_code=400,
+                detail="mode must be 'preview', 'final', or 'colab_cycles'.",
+            )
 
         parsed_spec: commercial_spec.CommercialAdSpec | None = None
         if commercial_spec_json.strip():
@@ -833,6 +1431,10 @@ def create_app(
                     lines.append(
                         "Render Mode: Run preview + Vision Critic refinement, and STOP once Critic passes (do not run render_final_revision)."
                     )
+                elif mode == "colab_cycles":
+                    lines.append(
+                        "Render Mode: Run local preview + L2/Phase 1-2 gates + Vision Critic refinement to produce a Cycles-ready final.blend, then STOP (do not run heavy local render_final_revision; final GPU rendering will be pushed to Google Colab Free Tier T4 GPU)."
+                    )
                 else:
                     lines.append(
                         "Render Mode: Complete storyboard, preview + Vision Critic refinement, and render_final_revision for final MP4."
@@ -851,6 +1453,35 @@ def create_app(
                 detected = _extract_job_id_from_events(events)
                 if detected:
                     task_rec["job_id"] = detected
+                if mode == "colab_cycles":
+                    try:
+                        active_rev = job_store.read_active_revision(
+                            job_id=task_rec["job_id"], jobs_root=resolved_jobs
+                        )
+                        rev_name = active_rev["revision"]
+                        rev_dir = resolved_jobs / task_rec["job_id"] / "revisions" / rev_name
+                        blend_path = rev_dir / "final.blend"
+                        if blend_path.is_file():
+                            tel = active_rev.get("telemetry") or {}
+                            fr = tel.get("frame_range") or [1, 240]
+                            nb_bytes = _build_colab_notebook_bytes(
+                                task_rec["job_id"],
+                                rev_name,
+                                blend_path,
+                                fps=int(tel.get("fps") or 24),
+                                frame_start=int(fr[0]),
+                                frame_end=int(fr[1]),
+                            )
+                            nb_file = rev_dir / f"colab_cycles_{task_rec['job_id']}_{rev_name}.ipynb"
+                            nb_file.write_bytes(nb_bytes)
+                            task_rec["colab_notebook_url"] = (
+                                f"/api/jobs/{task_rec['job_id']}/revisions/{rev_name}/colab-notebook"
+                            )
+                            task_rec["events"].append(
+                                f"Packaged Colab Free Tier T4 GPU notebook for {rev_name}; ready to push to Colab."
+                            )
+                    except Exception as nb_exc:
+                        task_rec["events"].append(f"Colab notebook packaging note: {nb_exc}")
                 task_rec["status"] = "completed"
                 task_rec["updated_at"] = _utc_now()
             except Exception as exc:

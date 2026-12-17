@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
+import ipaddress
 import json
 import logging
 import os
 import re
+import shutil
+import struct
+import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -20,7 +26,7 @@ from google.adk.tools import ToolContext
 from google.genai import errors as genai_errors
 from google.genai import types
 
-from . import job_store
+from . import code_governance, job_store
 from .schemas import CriticEvaluation, CriticReport
 
 load_dotenv(override=False)
@@ -32,6 +38,13 @@ DEFAULT_MAX_CRITIC_ROUNDS = 3
 DEFAULT_CRITIC_PASS_SCORE = 4.0
 DEFAULT_MIN_CRITERION_SCORE = 3
 DEFAULT_CRITIC_TIMEOUT_SEC = 180
+DEFAULT_LOCAL_CRITIC_TIMEOUT_SEC = 600
+DEFAULT_UNSLOTH_CRITIC_TIMEOUT_SEC = 600
+MAX_CRITIC_TIMEOUT_SEC = 3600
+DEFAULT_LOCAL_CRITIC_IMAGE_MAX_DIM = 768
+DEFAULT_LOCAL_CRITIC_JPEG_QUALITY = 80
+DEFAULT_UNSLOTH_REASONING_EFFORT = "low"
+SUPPORTED_REASONING_EFFORTS = {"none", "minimal", "low", "medium", "high"}
 
 SUPPORTED_CRITIC_PROVIDERS = {
     "gemini",
@@ -109,6 +122,7 @@ RETURN STRICT JSON ONLY (no markdown fences, no commentary outside JSON) matchin
     {
       "severity": "critical" | "major" | "minor",
       "category": "reference_fidelity" | "framing" | "lighting" | "materials" | "motion" | "geometry" | "downstream_readiness",
+      "defect_class": "structural_code" | "visual_prior_only",
       "frame_refs": ["frame_0001.png"],
       "description": "<concrete defect>",
       "actionable_fix": "<target function and fix>"
@@ -128,13 +142,22 @@ class CriticConfig:
     api_mode: str = "chat_completions"
     timeout_sec: int = DEFAULT_CRITIC_TIMEOUT_SEC
     send_images: str = "auto"
+    image_max_dim: int | None = None
+    image_jpeg_quality: int = DEFAULT_LOCAL_CRITIC_JPEG_QUALITY
+    reasoning_effort: str | None = None
 
 
 def _is_local_url(url: str | None) -> bool:
     if not url:
         return False
     host = (urlparse(url).hostname or "").lower()
-    return host in ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+    if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+    except ValueError:
+        return False
 
 
 def normalize_critic_provider(raw: str | None) -> str:
@@ -166,6 +189,8 @@ def resolve_critic_config(
     base_url: str | None = None,
     api_key: str | None = None,
     api_mode: str | None = None,
+    image_max_dim: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> CriticConfig:
     """Resolve active Vision Critic provider, model, base_url, api_key, api_mode, timeout, and image mode."""
     raw_provider = provider if provider is not None else os.getenv("CRITIC_PROVIDER", "")
@@ -185,6 +210,8 @@ def resolve_critic_config(
         ).rstrip("/")
 
     raw_model = (model if model is not None else os.getenv("CRITIC_MODEL", "")).strip()
+    if resolved_provider == "gemini" and raw_model.lower() == "default":
+        raw_model = ""
     if raw_model:
         resolved_model = raw_model
     elif resolved_provider == "gemini":
@@ -219,15 +246,70 @@ def resolve_critic_config(
     raw_mode = api_mode if api_mode is not None else os.getenv("CRITIC_API_MODE", "chat_completions")
     resolved_api_mode = normalize_critic_api_mode(raw_mode)
 
-    raw_timeout = os.getenv("CRITIC_TIMEOUT_SEC", str(DEFAULT_CRITIC_TIMEOUT_SEC)).strip()
-    try:
-        timeout_sec = max(15, min(int(raw_timeout), 600))
-    except ValueError:
-        timeout_sec = DEFAULT_CRITIC_TIMEOUT_SEC
+    is_local_endpoint = (
+        resolved_provider in ("unsloth", "qwen_local", "openai_compatible")
+        or _is_local_url(resolved_base_url)
+    )
+    if resolved_provider == "unsloth":
+        default_timeout = DEFAULT_UNSLOTH_CRITIC_TIMEOUT_SEC
+    elif is_local_endpoint:
+        default_timeout = DEFAULT_LOCAL_CRITIC_TIMEOUT_SEC
+    else:
+        default_timeout = DEFAULT_CRITIC_TIMEOUT_SEC
+    raw_timeout = os.getenv("CRITIC_TIMEOUT_SEC", "").strip()
+    if raw_timeout:
+        try:
+            timeout_sec = max(15, min(int(raw_timeout), MAX_CRITIC_TIMEOUT_SEC))
+        except ValueError:
+            timeout_sec = default_timeout
+    else:
+        timeout_sec = default_timeout
 
     send_images = os.getenv("CRITIC_SEND_IMAGES", "auto").strip().lower()
     if send_images not in ("auto", "true", "false"):
         send_images = "auto"
+
+    default_image_max_dim = DEFAULT_LOCAL_CRITIC_IMAGE_MAX_DIM if is_local_endpoint else None
+    if image_max_dim is not None:
+        resolved_image_max_dim: int | None = (
+            None if int(image_max_dim) <= 0 else max(256, min(int(image_max_dim), 2048))
+        )
+    else:
+        raw_max_dim = os.getenv("CRITIC_IMAGE_MAX_DIM", "").strip().lower()
+        if raw_max_dim in ("0", "none", "off", "false", "original"):
+            resolved_image_max_dim = None
+        elif raw_max_dim:
+            try:
+                parsed_dim = int(raw_max_dim)
+                resolved_image_max_dim = None if parsed_dim <= 0 else max(256, min(parsed_dim, 2048))
+            except ValueError:
+                resolved_image_max_dim = default_image_max_dim
+        else:
+            resolved_image_max_dim = default_image_max_dim
+
+    raw_jpeg_q = os.getenv("CRITIC_IMAGE_JPEG_QUALITY", "").strip()
+    if raw_jpeg_q:
+        try:
+            resolved_jpeg_quality = max(40, min(int(raw_jpeg_q), 95))
+        except ValueError:
+            resolved_jpeg_quality = DEFAULT_LOCAL_CRITIC_JPEG_QUALITY
+    else:
+        resolved_jpeg_quality = DEFAULT_LOCAL_CRITIC_JPEG_QUALITY
+
+    raw_effort = (
+        reasoning_effort if reasoning_effort is not None else os.getenv("CRITIC_REASONING_EFFORT", "")
+    ).strip().lower()
+    if raw_effort in ("auto", "default", "off", "unset"):
+        resolved_reasoning_effort: str | None = None
+    elif raw_effort in SUPPORTED_REASONING_EFFORTS:
+        resolved_reasoning_effort = raw_effort
+    elif not raw_effort:
+        resolved_reasoning_effort = (
+            DEFAULT_UNSLOTH_REASONING_EFFORT if resolved_provider == "unsloth" else None
+        )
+    else:
+        logger.warning("Ignoring unrecognized CRITIC_REASONING_EFFORT=%r", raw_effort)
+        resolved_reasoning_effort = None
 
     return CriticConfig(
         provider=resolved_provider,
@@ -237,7 +319,95 @@ def resolve_critic_config(
         api_mode=resolved_api_mode,
         timeout_sec=timeout_sec,
         send_images=send_images,
+        image_max_dim=resolved_image_max_dim,
+        image_jpeg_quality=resolved_jpeg_quality,
+        reasoning_effort=resolved_reasoning_effort,
     )
+
+
+def _read_png_dimensions(data: bytes) -> tuple[int, int] | None:
+    if len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", data[16:24])
+        return int(w), int(h)
+    return None
+
+
+def _prepare_critic_image(
+    data: bytes,
+    mime_type: str,
+    max_dim: int | None,
+    jpeg_quality: int = DEFAULT_LOCAL_CRITIC_JPEG_QUALITY,
+) -> tuple[bytes, str]:
+    """Optionally downscale and JPEG-compress images for local/Unsloth vision prefill efficiency."""
+    if not data or not max_dim or max_dim <= 0:
+        return data, mime_type
+
+    dims = _read_png_dimensions(data)
+    if dims is not None and max(dims) <= max_dim and len(data) <= 65536:
+        return data, mime_type
+
+    needs_resize = (dims is None) or (max(dims) > max_dim)
+
+    # Backend 1: Pillow (optional dependency)
+    try:
+        from PIL import Image  # type: ignore[import-not-found]
+
+        with Image.open(io.BytesIO(data)) as img:
+            rgb = img.convert("RGB")
+            if max(rgb.size) > max_dim:
+                rgb.thumbnail((max_dim, max_dim))
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
+            out_bytes = buf.getvalue()
+            if out_bytes:
+                return out_bytes, "image/jpeg"
+    except ImportError:
+        pass
+    except Exception as exc:
+        logger.debug("Pillow image compression skipped (%s); trying CLI fallback.", exc)
+
+    # Backend 2: macOS built-in sips
+    sips_bin = shutil.which("sips")
+    if sips_bin:
+        try:
+            suffix = ".jpg" if "jpeg" in (mime_type or "").lower() or "jpg" in (mime_type or "").lower() else ".png"
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / f"in{suffix}"
+                dst = Path(tmp) / "out.jpg"
+                src.write_bytes(data)
+                cmd = [sips_bin]
+                if needs_resize:
+                    cmd.extend(["-Z", str(max_dim)])
+                cmd.extend(["-s", "format", "jpeg", "-s", "formatOptions", str(jpeg_quality), str(src), "--out", str(dst)])
+                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                if dst.is_file() and dst.stat().st_size > 0:
+                    return dst.read_bytes(), "image/jpeg"
+        except Exception as exc:
+            logger.debug("sips image compression failed (%s); trying ffmpeg fallback.", exc)
+
+    # Backend 3: ffmpeg
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if ffmpeg_bin:
+        try:
+            suffix = ".jpg" if "jpeg" in (mime_type or "").lower() or "jpg" in (mime_type or "").lower() else ".png"
+            with tempfile.TemporaryDirectory() as tmp:
+                src = Path(tmp) / f"in{suffix}"
+                dst = Path(tmp) / "out.jpg"
+                src.write_bytes(data)
+                vf = f"scale='min({max_dim},iw)':'min({max_dim},ih)':force_original_aspect_ratio=decrease"
+                subprocess.run(
+                    [ffmpeg_bin, "-y", "-i", str(src), "-vf", vf, "-frames:v", "1", "-q:v", "4", str(dst)],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=15,
+                )
+                if dst.is_file() and dst.stat().st_size > 0:
+                    return dst.read_bytes(), "image/jpeg"
+        except Exception as exc:
+            logger.debug("ffmpeg image compression failed (%s); sending original bytes.", exc)
+
+    return data, mime_type
 
 
 def _extract_critic_json(raw_text: str) -> CriticEvaluation:
@@ -401,9 +571,15 @@ def _build_critic_system_instruction() -> str:
         "- Boxy low-poly primitive look lacking physical glass wall thickness, heavy base, internal details, or crisp plaque/collar craft -> log `major` issue and cap `geometry_and_downstream_readiness <= 3`.\n"
         "- Reserve score `5` strictly for razor-sharp, noise-free, studio-commercial quality with zero major issues. Score `4` requires crisp edges, clean materials, and zero major defects.\n\n"
         + "\n\n".join(anchor_blocks)
-        + "\n\nFor every issue found, specify severity (critical / major / minor), category, affected "
-        "frame filenames, a concrete description, and a specific actionable_fix referencing the target "
-        "script function (e.g. setup_camera, setup_stage_and_lighting, build_product, setup_materials, animate_scene).\n"
+        + "\n\nFor every issue found, specify severity (critical / major / minor), category, "
+        "defect_class (`structural_code` for issues fixable in Blender Python code such as silhouette, "
+        "interpenetration, floating/slipping contact, framing, camera trajectory, timing, missing PBR, "
+        "alpha-blended ghosting, or emissive washout; vs `visual_prior_only` for photorealistic path-tracing "
+        "or generative prior limitations beyond Eevee/procedural code such as multi-bounce glass caustics, "
+        "micro-condensation droplets, organic skin/hair/foam/fabric fray, or fine film grain best delegated "
+        "to offline Cycles GPU or generative I2V), affected frame filenames, a concrete description, and a "
+        "specific actionable_fix referencing the target script function (e.g. setup_camera, "
+        "setup_stage_and_lighting, build_product, setup_materials, animate_scene).\n"
         "Be strictly factual based only on the provided reference images, preview frames, storyboard, and telemetry."
     )
 
@@ -417,7 +593,7 @@ def _get_max_critic_rounds() -> int:
         val = int(raw.strip())
     except ValueError:
         val = DEFAULT_MAX_CRITIC_ROUNDS
-    return max(1, min(val, 3))
+    return max(1, min(val, 5))
 
 
 def _get_critic_pass_score() -> float:
@@ -583,18 +759,38 @@ def _call_openai_responses_critic(
 
     include_images = cfg.send_images != "false"
     user_content: list[dict[str, Any]] = []
+    raw_img_bytes_total = 0
+    sent_img_bytes_total = 0
     for item in items:
         if item["type"] == "text":
             user_content.append({"type": "input_text", "text": item["text"]})
         elif item["type"] == "image" and include_images:
-            b64 = base64.b64encode(item["data"]).decode("ascii")
-            mime = item.get("mime_type", "image/png")
+            raw_bytes = item["data"]
+            raw_img_bytes_total += len(raw_bytes)
+            img_bytes, img_mime = _prepare_critic_image(
+                raw_bytes,
+                item.get("mime_type", "image/png"),
+                cfg.image_max_dim,
+                cfg.image_jpeg_quality,
+            )
+            sent_img_bytes_total += len(img_bytes)
+            b64 = base64.b64encode(img_bytes).decode("ascii")
             user_content.append(
                 {
                     "type": "input_image",
-                    "image_url": f"data:{mime};base64,{b64}",
+                    "image_url": f"data:{img_mime};base64,{b64}",
                 }
             )
+
+    if raw_img_bytes_total > 0 and sent_img_bytes_total < raw_img_bytes_total:
+        logger.info(
+            "Compressed critic images for %s: %d -> %d bytes (max_dim=%s, q=%d).",
+            cfg.provider,
+            raw_img_bytes_total,
+            sent_img_bytes_total,
+            cfg.image_max_dim,
+            cfg.image_jpeg_quality,
+        )
 
     payload: dict[str, Any] = {
         "model": cfg.model,
@@ -609,23 +805,36 @@ def _call_openai_responses_critic(
         "stream": False,
         "text": {"format": {"type": "json_object"}},
     }
+    if cfg.reasoning_effort:
+        payload["reasoning"] = {"effort": cfg.reasoning_effort}
 
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if cfg.api_key and cfg.api_key != "EMPTY":
         headers["Authorization"] = f"Bearer {cfg.api_key}"
 
     endpoint = f"{cfg.base_url.rstrip('/')}/responses"
-    with httpx.Client(timeout=float(cfg.timeout_sec)) as client:
-        resp = client.post(endpoint, headers=headers, json=payload)
-        if resp.status_code in (400, 422):
+    http_timeout = httpx.Timeout(connect=30.0, read=float(cfg.timeout_sec), write=60.0, pool=30.0)
+    with httpx.Client(timeout=http_timeout) as client:
+        current_payload = dict(payload)
+        resp = client.post(endpoint, headers=headers, json=current_payload)
+        for _ in range(2):
+            if resp.status_code not in (400, 422):
+                break
             low = resp.text.lower()
-            if any(tok in low for tok in ("text", "format", "json_object")):
-                logger.warning(
-                    "Responses endpoint %s rejected text.format; retrying without text.format.",
-                    endpoint,
-                )
-                payload_no_fmt = {k: v for k, v in payload.items() if k != "text"}
-                resp = client.post(endpoint, headers=headers, json=payload_no_fmt)
+            drop_keys: list[str] = []
+            if "text" in current_payload and any(tok in low for tok in ("text", "format", "json_object")):
+                drop_keys.append("text")
+            if "reasoning" in current_payload and "reasoning" in low:
+                drop_keys.append("reasoning")
+            if not drop_keys:
+                break
+            logger.warning(
+                "Responses endpoint %s rejected %s; retrying without those field(s).",
+                endpoint,
+                ", ".join(drop_keys),
+            )
+            current_payload = {k: v for k, v in current_payload.items() if k not in drop_keys}
+            resp = client.post(endpoint, headers=headers, json=current_payload)
 
     if resp.status_code == 400 and include_images:
         err_lower = resp.text.lower()
@@ -661,21 +870,42 @@ def _call_openai_chat_completions_critic(
 
     include_images = cfg.send_images != "false"
     user_content: list[dict[str, Any]] = []
+    raw_img_bytes_total = 0
+    sent_img_bytes_total = 0
+    img_detail = "auto" if cfg.image_max_dim else "high"
     for item in items:
         if item["type"] == "text":
             user_content.append({"type": "text", "text": item["text"]})
         elif item["type"] == "image" and include_images:
-            b64 = base64.b64encode(item["data"]).decode("ascii")
-            mime = item.get("mime_type", "image/png")
+            raw_bytes = item["data"]
+            raw_img_bytes_total += len(raw_bytes)
+            img_bytes, img_mime = _prepare_critic_image(
+                raw_bytes,
+                item.get("mime_type", "image/png"),
+                cfg.image_max_dim,
+                cfg.image_jpeg_quality,
+            )
+            sent_img_bytes_total += len(img_bytes)
+            b64 = base64.b64encode(img_bytes).decode("ascii")
             user_content.append(
                 {
                     "type": "image_url",
                     "image_url": {
-                        "url": f"data:{mime};base64,{b64}",
-                        "detail": "high",
+                        "url": f"data:{img_mime};base64,{b64}",
+                        "detail": img_detail,
                     },
                 }
             )
+
+    if raw_img_bytes_total > 0 and sent_img_bytes_total < raw_img_bytes_total:
+        logger.info(
+            "Compressed critic images for %s: %d -> %d bytes (max_dim=%s, q=%d).",
+            cfg.provider,
+            raw_img_bytes_total,
+            sent_img_bytes_total,
+            cfg.image_max_dim,
+            cfg.image_jpeg_quality,
+        )
 
     if not include_images:
         user_payload_content: Any = "\n\n".join(c["text"] for c in user_content if c["type"] == "text")
@@ -697,21 +927,36 @@ def _call_openai_chat_completions_critic(
         ],
         "response_format": {"type": "json_object"},
     }
+    if cfg.reasoning_effort:
+        payload["reasoning_effort"] = cfg.reasoning_effort
 
     headers: dict[str, str] = {"Content-Type": "application/json"}
     if cfg.api_key and cfg.api_key != "EMPTY":
         headers["Authorization"] = f"Bearer {cfg.api_key}"
 
     endpoint = f"{cfg.base_url.rstrip('/')}/chat/completions"
-    with httpx.Client(timeout=float(cfg.timeout_sec)) as client:
-        resp = client.post(endpoint, headers=headers, json=payload)
-        if resp.status_code in (400, 422) and "response_format" in resp.text.lower():
+    http_timeout = httpx.Timeout(connect=30.0, read=float(cfg.timeout_sec), write=60.0, pool=30.0)
+    with httpx.Client(timeout=http_timeout) as client:
+        current_payload = dict(payload)
+        resp = client.post(endpoint, headers=headers, json=current_payload)
+        for _ in range(2):
+            if resp.status_code not in (400, 422):
+                break
+            low = resp.text.lower()
+            drop_keys = []
+            if "response_format" in current_payload and "response_format" in low:
+                drop_keys.append("response_format")
+            if "reasoning_effort" in current_payload and "reasoning" in low:
+                drop_keys.append("reasoning_effort")
+            if not drop_keys:
+                break
             logger.warning(
-                "Critic endpoint %s rejected response_format; retrying without response_format.",
+                "Critic endpoint %s rejected %s; retrying without those field(s).",
                 endpoint,
+                ", ".join(drop_keys),
             )
-            payload_no_rf = {k: v for k, v in payload.items() if k != "response_format"}
-            resp = client.post(endpoint, headers=headers, json=payload_no_rf)
+            current_payload = {k: v for k, v in current_payload.items() if k not in drop_keys}
+            resp = client.post(endpoint, headers=headers, json=current_payload)
 
     if resp.status_code == 400 and include_images:
         err_lower = resp.text.lower()
@@ -755,22 +1000,21 @@ def _call_vision_critic(
     return _call_openai_chat_completions_critic(items, resolved)
 
 
-async def evaluate_preview_with_critic(
+async def _evaluate_preview_with_critic_impl(
+    *,
     job_id: str,
     revision: Optional[str] = None,
     focus_notes: str = "",
     tool_context: Optional[ToolContext] = None,
+    jobs_root: Path | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    base_url: str | None = None,
+    api_mode: str | None = None,
 ) -> dict[str, Any]:
-    """Run the Reference-Conditioned Vision Critic on rendered preview frames and persist critic.json.
-
-    Args:
-        job_id: Target job identifier.
-        revision: Optional revision name (e.g. "rev_001"); defaults to the latest revision.
-        focus_notes: Optional user constraints or specific aspects to scrutinize.
-        tool_context: ADK ToolContext injected automatically for artifact storage.
-    """
+    """Internal implementation of Vision Critic evaluation supporting custom jobs_root & provider overrides."""
     try:
-        rev_data = job_store.read_revision(job_id=job_id, revision=revision)
+        rev_data = job_store.read_revision(job_id=job_id, revision=revision, jobs_root=jobs_root)
     except (ValueError, FileNotFoundError) as exc:
         return {"status": "error", "error_summary": str(exc)}
 
@@ -789,17 +1033,17 @@ async def evaluate_preview_with_critic(
 
     plan_summary: dict[str, Any] | None = None
     try:
-        plan_data = job_store.read_job_plan(job_id=job_id)
+        plan_data = job_store.read_job_plan(job_id=job_id, jobs_root=jobs_root)
         plan_summary = plan_data.get("plan")
     except FileNotFoundError:
         plan_summary = None
 
-    ref_records = job_store.list_reference_images(job_id=job_id)
-    commercial_spec = job_store.read_commercial_spec(job_id=job_id)
+    ref_records = job_store.list_reference_images(job_id=job_id, jobs_root=jobs_root)
+    commercial_spec = job_store.read_commercial_spec(job_id=job_id, jobs_root=jobs_root)
     telemetry = rev_data.get("telemetry") or {}
     downstream_readiness = telemetry.get("downstream_readiness")
 
-    existing_reports = job_store.list_critic_reports(job_id=job_id)
+    existing_reports = job_store.list_critic_reports(job_id=job_id, jobs_root=jobs_root)
     critic_round = len(existing_reports) + 1
     max_rounds = _get_max_critic_rounds()
     spec_gates = (commercial_spec or {}).get("gates") or {}
@@ -865,8 +1109,14 @@ async def evaluate_preview_with_critic(
         items.append({"type": "image", "data": fp.read_bytes(), "mime_type": "image/png"})
         evaluated_names.append(fp.name)
 
+    resolved_cfg = resolve_critic_config(
+        provider=provider,
+        model=model,
+        base_url=base_url,
+        api_mode=api_mode,
+    )
     try:
-        evaluation, model_used = await asyncio.to_thread(_call_vision_critic, items)
+        evaluation, model_used = await asyncio.to_thread(_call_vision_critic, items, resolved_cfg)
     except Exception as exc:
         return {
             "status": "error",
@@ -883,12 +1133,21 @@ async def evaluate_preview_with_critic(
         forbid_critical=forbid_critical,
         forbid_major=forbid_major,
     )
-    if passed:
-        next_action = "render_final"
-    elif critic_round < max_rounds:
-        next_action = "revise_and_repreview"
-    else:
-        next_action = "max_rounds_reached"
+    previous_scores = [
+        float(r["overall_score"])
+        for r in existing_reports
+        if r.get("overall_score") is not None
+    ]
+    early_stop = code_governance.evaluate_early_stop_policy(
+        evaluation_issues=evaluation.issues,
+        overall_score=overall,
+        passed=passed,
+        critic_round=critic_round,
+        max_rounds=max_rounds,
+        previous_scores=previous_scores,
+        downstream_readiness=downstream_readiness,
+    )
+    next_action = early_stop["next_action"]
 
     report = CriticReport(
         job_id=job_id,
@@ -902,6 +1161,12 @@ async def evaluate_preview_with_critic(
         min_score_observed=min_score,
         passed=passed,
         next_action=next_action,
+        early_stop_triggered=bool(early_stop["early_stop_triggered"]),
+        early_stop_reason=early_stop["early_stop_reason"],
+        recommended_downstream_handoff=early_stop["recommended_downstream_handoff"],
+        score_delta_from_prev=early_stop["score_delta_from_prev"],
+        structural_issue_count=int(early_stop["structural_issue_count"]),
+        visual_prior_issue_count=int(early_stop["visual_prior_issue_count"]),
         evidence=evaluation.evidence,
         scores=scores,
         overall_score=overall,
@@ -916,9 +1181,10 @@ async def evaluate_preview_with_critic(
         job_id=job_id,
         revision=rev_name,
         report_data=report.model_dump(),
+        jobs_root=jobs_root,
     )
 
-    all_reports = job_store.list_critic_reports(job_id=job_id)
+    all_reports = job_store.list_critic_reports(job_id=job_id, jobs_root=jobs_root)
     best_revision = _select_best_revision(all_reports) or rev_name
 
     critic_artifact: str | None = None
@@ -942,6 +1208,28 @@ async def evaluate_preview_with_critic(
         "best_revision": best_revision,
         "report": report.model_dump(),
     }
+
+
+async def evaluate_preview_with_critic(
+    job_id: str,
+    revision: Optional[str] = None,
+    focus_notes: str = "",
+    tool_context: Optional[ToolContext] = None,
+) -> dict[str, Any]:
+    """Run the Reference-Conditioned Vision Critic on rendered preview frames and persist critic.json.
+
+    Args:
+        job_id: Target job identifier.
+        revision: Optional revision name (e.g. "rev_001"); defaults to the latest revision.
+        focus_notes: Optional user constraints or specific aspects to scrutinize.
+        tool_context: ADK ToolContext injected automatically for artifact storage.
+    """
+    return await _evaluate_preview_with_critic_impl(
+        job_id=job_id,
+        revision=revision,
+        focus_notes=focus_notes,
+        tool_context=tool_context,
+    )
 
 
 def read_critic_reports(job_id: str) -> dict[str, Any]:

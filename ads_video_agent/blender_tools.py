@@ -14,7 +14,7 @@ from typing import Any, Optional
 from google.adk.tools import ToolContext
 from google.genai import types
 
-from . import job_store
+from . import code_governance, job_store
 
 RUNNER_PATH = Path(__file__).resolve().parent / "blender_runner.py"
 DEFAULT_MACOS_BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
@@ -85,6 +85,7 @@ def build_sandboxed_env(output_dir: Path, mode: str) -> dict[str, str]:
         "CODE2VIDEO_PREVIEW_HEIGHT",
         "CODE2VIDEO_PREVIEW_SAMPLES",
         "CODE2VIDEO_VIDEO_CRF",
+        "CODE2VIDEO_METRICS_CONFIG",
     ):
         val = os.environ.get(opt_key)
         if val is not None and val.strip():
@@ -316,6 +317,25 @@ async def run_blender_script(
     except (ValueError, FileNotFoundError) as exc:
         return {"status": "error", "error_summary": str(exc)}
 
+    m14_stats = code_governance.analyze_parameterization(script)
+    m16_stats: dict[str, Any] | None = None
+    if rev_ctx.parent_revision is not None:
+        parent_script_path = rev_ctx.job_dir / "revisions" / rev_ctx.parent_revision / "scene.py"
+        if parent_script_path.is_file():
+            parent_script_txt = parent_script_path.read_text(encoding="utf-8")
+            diff_txt = (
+                rev_ctx.diff_path.read_text(encoding="utf-8")
+                if rev_ctx.diff_path and rev_ctx.diff_path.is_file()
+                else None
+            )
+            m16_stats = code_governance.analyze_refinement_step(
+                parent_script_txt, script, diff_text=diff_txt
+            )
+    governance_snapshot: dict[str, Any] = {
+        "M14_parameterization": m14_stats,
+        **({"M16_refinement_step": m16_stats} if m16_stats is not None else {}),
+    }
+
     cmd = [
         blender_bin,
         "-b",
@@ -384,7 +404,7 @@ async def run_blender_script(
         job_store.update_revision_status(
             rev_ctx,
             "error",
-            extra={"exit_code": proc.returncode},
+            extra={"exit_code": proc.returncode, "code_governance": governance_snapshot},
         )
         return {
             "status": "error",
@@ -392,6 +412,7 @@ async def run_blender_script(
             "revision": rev_ctx.revision,
             "exit_code": proc.returncode,
             "error_summary": summary,
+            "code_governance": governance_snapshot,
             "log_path": str(log_path),
         }
 
@@ -406,7 +427,7 @@ async def run_blender_script(
         job_store.update_revision_status(
             rev_ctx,
             "verification_failed",
-            extra={"issues": verification["issues"]},
+            extra={"issues": verification["issues"], "code_governance": governance_snapshot},
         )
         return {
             "status": "verification_failed",
@@ -415,6 +436,7 @@ async def run_blender_script(
             "issues": verification["issues"],
             "telemetry": telemetry,
             "downstream_readiness": verification.get("downstream_readiness"),
+            "code_governance": governance_snapshot,
             "log_path": str(log_path),
         }
 
@@ -457,6 +479,7 @@ async def run_blender_script(
         extra={
             "mode": mode,
             "telemetry_path": str(telemetry_path),
+            "code_governance": governance_snapshot,
             **({"downstream_readiness": downstream_readiness} if downstream_readiness is not None else {}),
             **({"video_metadata": video_metadata} if video_metadata is not None else {}),
         },
@@ -474,6 +497,7 @@ async def run_blender_script(
         "video_path": str(rev_ctx.rev_dir / "final.mp4") if mode == "final" else None,
         "video_metadata": video_metadata,
         "downstream_readiness": downstream_readiness,
+        "code_governance": governance_snapshot,
         "preview_frames": [str(p) for p in preview_paths],
         "saved_artifacts": saved_artifacts,
         "telemetry": telemetry,
@@ -485,29 +509,90 @@ async def render_final_revision(
     job_id: str,
     revision: Optional[str] = None,
     revision_note: str = "",
+    require_critic: bool = True,
     tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
     """Render an already-verified preview revision directly to final.mp4 and final.blend.
 
+    Enforces the mandatory Vision Critic stage by default (`require_critic=True`): refuses to
+    render final video until `evaluate_preview_with_critic` has evaluated the target revision
+    (and returned `render_final`, `handoff_downstream_early_stop`, or `max_rounds_reached`).
+
     Args:
         job_id: Existing job ID whose verified script should be rendered to MP4.
-        revision: Optional revision name (e.g. "rev_002"); defaults to the latest revision.
+        revision: Optional revision name (e.g. "rev_002"); defaults to the active non-rolled-back revision.
         revision_note: Optional note describing this final render.
+        require_critic: Hard-enforce that Vision Critic evaluated and cleared this revision (default True).
         tool_context: ADK ToolContext injected automatically for artifact storage.
     """
     try:
-        current = job_store.read_revision(job_id=job_id, revision=revision)
+        current = (
+            job_store.read_revision(job_id=job_id, revision=revision)
+            if revision is not None
+            else job_store.read_active_revision(job_id=job_id)
+        )
     except (ValueError, FileNotFoundError) as exc:
         return {"status": "error", "error_summary": str(exc)}
 
-    note = revision_note or f"Final 720p MP4 render of {current['revision']}"
-    return await run_blender_script(
+    critic_report = current.get("critic")
+    if critic_report is None:
+        all_reports = job_store.list_critic_reports(job_id=job_id)
+        matching = [r for r in all_reports if r.get("revision") == current["revision"]]
+        critic_report = matching[-1] if matching else None
+
+    if require_critic:
+        if critic_report is None:
+            return {
+                "status": "critic_required",
+                "job_id": job_id,
+                "revision": current["revision"],
+                "error_summary": (
+                    f"Vision Critic is a mandatory stage before final render. "
+                    f"Revision '{current['revision']}' has not been evaluated yet — "
+                    f"call evaluate_preview_with_critic(job_id='{job_id}', revision='{current['revision']}') first."
+                ),
+            }
+        passed = bool(critic_report.get("passed", False))
+        next_action = str(critic_report.get("next_action") or "")
+        allowed_actions = {"render_final", "handoff_downstream_early_stop", "max_rounds_reached"}
+        if not passed and next_action not in allowed_actions:
+            return {
+                "status": "critic_gate_blocked",
+                "job_id": job_id,
+                "revision": current["revision"],
+                "critic_score": critic_report.get("overall_score"),
+                "next_action": next_action or "revise_and_repreview",
+                "error_summary": (
+                    f"Vision Critic gate blocked final render on '{current['revision']}' "
+                    f"(score={critic_report.get('overall_score')}, next_action={next_action or 'revise_and_repreview'}). "
+                    "Fix structural issues via patch_job_script and re-run evaluate_preview_with_critic first."
+                ),
+            }
+
+    note = revision_note or f"Final MP4 render of {current['revision']}"
+    result = await run_blender_script(
         script=current["script"],
         mode="final",
         job_id=job_id,
         revision_note=note,
         tool_context=tool_context,
     )
+    if result.get("status") == "success" and result.get("revision"):
+        verified = critic_report is not None
+        try:
+            job_store.update_revision_meta(
+                job_id=job_id,
+                revision=result["revision"],
+                extra={
+                    "critic_gate_verified": verified,
+                    "critic_verified_revision": current["revision"] if verified else None,
+                },
+            )
+        except (ValueError, FileNotFoundError):
+            pass
+        result["critic_gate_verified"] = verified
+        result["critic_verified_revision"] = current["revision"] if verified else None
+    return result
 
 
 async def patch_job_script(
@@ -515,15 +600,21 @@ async def patch_job_script(
     edits: list[dict[str, str]],
     mode: str = "preview",
     revision_note: str = "",
+    auto_rollback: bool = True,
     tool_context: Optional[ToolContext] = None,
 ) -> dict[str, Any]:
-    """Apply targeted find-and-replace edits to the latest scene.py of a job and execute it.
+    """Apply targeted find-and-replace edits to the active scene.py of a job and execute it.
+
+    Enforces M15 regression re-check: if any previously passing L1/L2/Spec gate regresses and
+    auto_rollback is True, marks the new revision as rolled_back_regression and restores the
+    active baseline revision pointer.
 
     Args:
         job_id: Existing job ID to patch.
         edits: Ordered list of {"target": "<exact snippet>", "replacement": "<new snippet>"} dicts.
         mode: Execution mode, usually "preview" first, then "final" once verified.
         revision_note: Short summary of the requested change.
+        auto_rollback: Automatically roll back active baseline if previously passing gates regress.
         tool_context: ADK ToolContext injected automatically.
     """
     if not edits:
@@ -533,7 +624,7 @@ async def patch_job_script(
         }
 
     try:
-        current = job_store.read_revision(job_id=job_id)
+        current = job_store.read_active_revision(job_id=job_id)
     except (ValueError, FileNotFoundError) as exc:
         return {"status": "error", "error_summary": str(exc)}
 
@@ -570,13 +661,56 @@ async def patch_job_script(
             }
         patched = patched.replace(target, replacement, 1)
 
-    return await run_blender_script(
+    result = await run_blender_script(
         script=patched,
         mode=mode,
         job_id=job_id,
         revision_note=revision_note,
         tool_context=tool_context,
     )
+
+    new_rev = result.get("revision")
+    regression = code_governance.compare_regression_gates(current, result)
+    gov = dict(result.get("code_governance") or {})
+    gov["M15_regression"] = regression
+    result["code_governance"] = gov
+    result["regression_report"] = regression
+
+    if new_rev:
+        try:
+            job_store.update_revision_meta(
+                job_id=job_id,
+                revision=new_rev,
+                extra={"code_governance": gov, "regression_report": regression},
+            )
+        except (ValueError, FileNotFoundError):
+            pass
+
+    if auto_rollback and regression["regression_detected"] and new_rev:
+        job_store.mark_revision_rolled_back(
+            job_id=job_id,
+            revision=new_rev,
+            rollback_to=current["revision"],
+            regression_report=regression,
+        )
+        return {
+            "status": "rolled_back_regression",
+            "job_id": job_id,
+            "revision": new_rev,
+            "rolled_back_to": current["revision"],
+            "regressed_checks": regression["regressed_checks"],
+            "regression_report": regression,
+            "code_governance": gov,
+            "telemetry": result.get("telemetry"),
+            "downstream_readiness": result.get("downstream_readiness"),
+            "error_summary": (
+                f"Patch {new_rev} regressed previously passing gate(s) "
+                f"{regression['regressed_checks']} and was automatically rolled back to "
+                f"{current['revision']}. Re-apply a cleaner edit from {current['revision']}."
+            ),
+        }
+
+    return result
 
 
 def read_job_script(job_id: str, revision: Optional[str] = None) -> dict[str, Any]:

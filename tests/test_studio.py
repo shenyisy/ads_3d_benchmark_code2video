@@ -8,10 +8,11 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from ads_video_agent import job_store
+from ads_video_agent import colab_cli_runner, critic_tools, job_store
 from studio.app import create_app
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -142,6 +143,8 @@ class StudioApiTests(unittest.TestCase):
         resp = self.client.get("/")
         self.assertEqual(resp.status_code, 200)
         self.assertIn("Code2Video Commercial Studio", resp.text)
+        self.assertIn("/static/app.js?v=", resp.text)
+        self.assertIn("no-store", resp.headers.get("cache-control", ""))
 
         health = self.client.get("/api/health")
         self.assertEqual(health.status_code, 200)
@@ -158,6 +161,14 @@ class StudioApiTests(unittest.TestCase):
         probe = self.client.post("/api/critic/test-connection", json={"provider": "gemini"})
         self.assertEqual(probe.status_code, 200)
         self.assertEqual(probe.json()["provider"], "gemini")
+
+        metrics_resp = self.client.get("/api/metrics/config")
+        self.assertEqual(metrics_resp.status_code, 200)
+        m_data = metrics_resp.json()
+        self.assertEqual(m_data["schema_version"], "llm-code2video-metrics-v1.0")
+        self.assertIn("core_metrics_gates", m_data)
+        self.assertEqual(m_data["implementation_roadmap"]["phase_1"]["status"], "implemented")
+        self.assertEqual(m_data["implementation_roadmap"]["phase_2"]["status"], "implemented")
 
     def test_jobs_detail_diff_approval_and_colab_export(self) -> None:
         jobs_resp = self.client.get("/api/jobs")
@@ -212,6 +223,203 @@ class StudioApiTests(unittest.TestCase):
         self.assertEqual(nb["nbformat"], 4)
         self.assertEqual(len(nb["cells"]), 5)
         self.assertIn("T4 GPU", "".join(nb["cells"][0]["source"]))
+
+        # Custom Colab Free Tier query params (vertical 9:16, 30fps, 48 samples, Drive sync)
+        nb_custom = self.client.get(
+            f"/api/jobs/{self.job_id}/revisions/rev_002/colab-notebook"
+            "?width=1080&height=1920&fps=30&samples=48&save_to_drive=true"
+        )
+        self.assertEqual(nb_custom.status_code, 200)
+        nb_text = nb_custom.content.decode("utf-8")
+        self.assertIn('\\"1080\\"', nb_text)
+        self.assertIn('\\"1920\\"', nb_text)
+        self.assertIn("samples = 48", nb_text)
+        self.assertIn('\\"30\\"', nb_text)
+        self.assertIn("drive.mount", nb_text)
+
+        # Upload Colab Cycles MP4 back into rev_001 + reject invalid non-MP4
+        fake_mp4 = b"\x00\x00\x00\x20ftypisom" + b"\x00" * 128
+        up_ok = self.client.post(
+            f"/api/jobs/{self.job_id}/revisions/rev_001/upload-cycles-video",
+            files={"file": ("colab_out.mp4", fake_mp4, "video/mp4")},
+        )
+        self.assertEqual(up_ok.status_code, 200)
+        self.assertEqual(up_ok.json()["filename"], "final_cycles_1080p.mp4")
+
+        up_bad = self.client.post(
+            f"/api/jobs/{self.job_id}/revisions/rev_001/upload-cycles-video",
+            files={"file": ("bad.txt", b"not an mp4 file at all 12345678901234567890", "text/plain")},
+        )
+        self.assertEqual(up_bad.status_code, 400)
+
+        # Render-video endpoint validates missing revision AND mandatory Critic gate
+        rv_missing = self.client.post(
+            f"/api/jobs/{self.job_id}/revisions/rev_999/render-video",
+            json={"render_engine": "BLENDER_EEVEE"},
+        )
+        self.assertEqual(rv_missing.status_code, 404)
+
+        rv_no_critic = self.client.post(
+            f"/api/jobs/{self.job_id}/revisions/rev_001/render-video",
+            json={"render_engine": "BLENDER_EEVEE"},
+        )
+        self.assertEqual(rv_no_critic.status_code, 400)
+        self.assertIn("Vision Critic", rv_no_critic.json()["detail"])
+
+        # Run Vision Critic endpoint on rev_001
+        async def _fake_critic_eval(**kwargs):
+            rep = {
+                "job_id": self.job_id,
+                "revision": "rev_001",
+                "overall_score": 4.4,
+                "min_score_observed": 4,
+                "passed": True,
+                "next_action": "render_final",
+            }
+            job_store.save_critic_report(self.job_id, "rev_001", rep, jobs_root=self.jobs_root)
+            return {"status": "success", "job_id": self.job_id, "revision": "rev_001", "report": rep}
+
+        with patch.object(critic_tools, "_evaluate_preview_with_critic_impl", side_effect=_fake_critic_eval):
+            rc_resp = self.client.post(
+                f"/api/jobs/{self.job_id}/revisions/rev_001/run-critic",
+                json={"focus_notes": "Check luxury glass"},
+            )
+            self.assertEqual(rc_resp.status_code, 200)
+            self.assertIn("task_id", rc_resp.json())
+
+        # Ensure rev_001 has passing critic.json so Colab CLI gate passes in the test below
+        job_store.save_critic_report(
+            self.job_id,
+            "rev_001",
+            {
+                "job_id": self.job_id,
+                "revision": "rev_001",
+                "overall_score": 4.4,
+                "min_score_observed": 4,
+                "passed": True,
+                "next_action": "render_final",
+            },
+            jobs_root=self.jobs_root,
+        )
+
+        # Colab CLI status endpoint
+        st_resp = self.client.get("/api/colab/status")
+        self.assertEqual(st_resp.status_code, 200)
+        st = st_resp.json()
+        self.assertIn("installed", st)
+        self.assertIn("authenticated", st)
+        self.assertIn("auth_command", st)
+
+        # Colab CLI direct render: 400 when unauthenticated, 404 when missing blend, 200 when ready
+        with patch.object(
+            colab_cli_runner,
+            "check_colab_cli_status",
+            return_value={
+                "installed": True,
+                "colab_bin": "/usr/local/bin/colab",
+                "version": "0.8.1",
+                "authenticated": False,
+                "auth_command": "colab sessions",
+                "message": "Not signed in",
+            },
+        ):
+            r_unauth = self.client.post(
+                f"/api/jobs/{self.job_id}/revisions/rev_002/render-colab-cli",
+                json={"gpu": "T4"},
+            )
+            self.assertEqual(r_unauth.status_code, 400)
+
+        r_missing = self.client.post(
+            f"/api/jobs/{self.job_id}/revisions/rev_999/render-colab-cli",
+            json={"gpu": "T4"},
+        )
+        self.assertEqual(r_missing.status_code, 404)
+
+        with patch.object(
+            colab_cli_runner,
+            "check_colab_cli_status",
+            return_value={
+                "installed": True,
+                "colab_bin": "/usr/local/bin/colab",
+                "version": "0.8.1",
+                "authenticated": True,
+                "auth_command": "colab sessions",
+                "message": "Ready",
+            },
+        ), patch.object(
+            colab_cli_runner,
+            "render_revision_on_colab_t4",
+            return_value={
+                "mp4_path": str(self.jobs_root / self.job_id / "revisions" / "rev_001" / "final_cycles_1080p.mp4"),
+                "filename": "final_cycles_1080p.mp4",
+                "size_bytes": 256,
+                "video_metadata": {"valid": True, "width": 1920, "height": 1080},
+                "session_name": "c2v_test",
+            },
+        ):
+            r_ok = self.client.post(
+                f"/api/jobs/{self.job_id}/revisions/rev_001/render-colab-cli",
+                json={"width": 1920, "height": 1080, "fps": 24, "samples": "48", "gpu": "T4"},
+            )
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertEqual(r_ok.json()["gpu"], "T4")
+            self.assertIn("task_id", r_ok.json())
+
+        # Colab CLI in-Studio OAuth endpoints (start, submit, logout)
+        with patch.object(
+            colab_cli_runner,
+            "start_colab_auth_flow",
+            return_value={
+                "already_authenticated": False,
+                "auth_session_id": "cauth_12345678",
+                "auth_url": "https://accounts.google.com/o/oauth2/auth?client_id=test",
+                "message": "Open URL",
+            },
+        ):
+            a_start = self.client.post("/api/colab/auth/start")
+            self.assertEqual(a_start.status_code, 200)
+            self.assertEqual(a_start.json()["auth_session_id"], "cauth_12345678")
+            self.assertTrue(a_start.json()["auth_url"].startswith("https://accounts.google.com/"))
+
+        with patch.object(
+            colab_cli_runner,
+            "submit_colab_auth_code",
+            return_value={
+                "ok": True,
+                "status": {"installed": True, "authenticated": True, "version": "0.8.1"},
+                "message": "Authenticated",
+            },
+        ):
+            a_sub = self.client.post(
+                "/api/colab/auth/submit",
+                json={"auth_session_id": "cauth_12345678", "code": "4/0Atestcode123"},
+            )
+            self.assertEqual(a_sub.status_code, 200)
+            self.assertTrue(a_sub.json()["ok"])
+
+        with patch.object(
+            colab_cli_runner,
+            "submit_colab_auth_code",
+            side_effect=RuntimeError("Sign-in session expired"),
+        ):
+            a_err = self.client.post(
+                "/api/colab/auth/submit",
+                json={"auth_session_id": "cauth_expired", "code": "badcode"},
+            )
+            self.assertEqual(a_err.status_code, 400)
+
+        with patch.object(
+            colab_cli_runner,
+            "sign_out_colab_cli",
+            return_value={
+                "ok": True,
+                "status": {"installed": True, "authenticated": False, "version": "0.8.1"},
+                "message": "Signed out",
+            },
+        ):
+            a_out = self.client.post("/api/colab/auth/logout")
+            self.assertEqual(a_out.status_code, 200)
+            self.assertTrue(a_out.json()["ok"])
 
     def test_benchmarks_cases_runs_and_path_traversal_protection(self) -> None:
         cases_resp = self.client.get("/api/benchmarks/cases")

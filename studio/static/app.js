@@ -226,12 +226,14 @@ async function renderJobWorkspace() {
   const revPillsHtml = revs
     .map((r) => {
       const act = revObj && r.revision === revObj.revision ? "active" : "";
+      const isRolledBack = r.meta && r.meta.status === "rolled_back_regression";
       const hasCyc = (r.videos || []).some((v) => v.filename.includes("cycles"));
-      const suffix = hasCyc ? " ★" : r.has_video ? " ▶" : "";
-      return `<button class="rev-pill ${act}" data-rev="${esc(r.revision)}">${esc(r.revision)}${suffix}</button>`;
+      const suffix = isRolledBack ? " ↩" : hasCyc ? " ★" : r.has_video ? " ▶" : "";
+      return `<button class="rev-pill ${act}" data-rev="${esc(r.revision)}" title="${isRolledBack ? "Rolled back due to L2/Spec regression" : ""}">${esc(r.revision)}${suffix}</button>`;
     })
     .join("");
 
+  const hasLocalMp4 = videos.some((v) => v.filename === "final.mp4");
   const videoSwitcherHtml = videos.length
     ? videos
         .map((v) => {
@@ -246,11 +248,20 @@ async function renderJobWorkspace() {
           return `<button class="${cls}" data-video-url="${esc(v.url)}">${esc(v.label)} (${fmtBytes(v.size_bytes)})</button>`;
         })
         .join("")
-    : `<span class="muted">No final MP4 in this revision (preview mode).</span>`;
+    : `<span class="muted">No final MP4 yet (preview keyframes only).</span>
+       ${revObj ? `<button id="btn-render-local-video-inline" class="btn btn-primary" type="button">▶ Synthesize Local MP4 (Eevee)</button>` : ""}`;
 
+  const hasPreviewFrames = Boolean(revObj && revObj.preview_frame_urls && revObj.preview_frame_urls.length);
+  const criticCleared = Boolean(
+    critic &&
+      (critic.passed ||
+        ["render_final", "handoff_downstream_early_stop", "max_rounds_reached"].includes(critic.next_action))
+  );
   const actionBtns = `
+    ${hasPreviewFrames ? `<button id="btn-run-critic" class="btn ${criticCleared ? "" : "btn-primary"}" type="button">🔍 ${critic ? "Re-run Vision Critic" : "Run Vision Critic (Required)"}</button>` : ""}
+    ${revObj ? `<button id="btn-render-local-video" class="btn ${hasLocalMp4 || !criticCleared ? "" : "btn-primary"}" type="button" title="${criticCleared ? "" : "Run Vision Critic first to unlock final video render"}">${hasLocalMp4 ? "↻ Re-render Local MP4" : "▶ Render Local MP4"}</button>` : ""}
     ${revObj && revObj.blend_url ? `<a class="btn" href="${esc(revObj.blend_url)}" download>↓ final.blend</a>` : ""}
-    ${revObj && revObj.colab_notebook_url ? `<a class="btn btn-cyan" href="${esc(revObj.colab_notebook_url)}" download>⚡ Export Colab Free Tier .ipynb</a>` : ""}
+    ${revObj && revObj.colab_notebook_url ? `<button id="btn-open-colab-modal" class="btn btn-cyan" type="button">🚀 Push to Colab Free Tier (T4 GPU)</button>` : ""}
   `;
 
   // Readiness Checks Matrix
@@ -264,7 +275,19 @@ async function renderJobWorkspace() {
     .join("");
 
   // Critic Bars
-  let criticHtml = `<div class="empty-state">No Vision Critic evaluation recorded for this job yet.</div>`;
+  let criticHtml = `
+    <div class="card-header">
+      <div>
+        <h3>L3 Vision Critic (Mandatory Stage)</h3>
+        <div class="muted">Vision Critic must evaluate preview keyframes before final video or Colab GPU export.</div>
+      </div>
+      <span class="badge major">REQUIRED</span>
+    </div>
+    <div class="empty-state" style="padding:18px">
+      No Vision Critic evaluation recorded for this revision yet.
+      ${hasPreviewFrames ? `<div style="margin-top:12px"><button id="btn-run-critic-inline" class="btn btn-primary" type="button">🔍 Run Vision Critic Now</button></div>` : ""}
+    </div>
+  `;
   if (critic) {
     const scores = critic.scores || {};
     const evidence = critic.evidence || {};
@@ -290,7 +313,10 @@ async function renderJobWorkspace() {
         <div class="issue-card ${esc(iss.severity)}">
           <div class="job-item-top">
             <strong>${esc(iss.category)}</strong>
-            <span class="badge ${esc(iss.severity)}">${esc(iss.severity)}</span>
+            <div class="flex-row" style="gap:6px">
+              ${iss.defect_class ? `<span class="badge">${esc(iss.defect_class)}</span>` : ""}
+              <span class="badge ${esc(iss.severity)}">${esc(iss.severity)}</span>
+            </div>
           </div>
           <div style="margin-top:4px">${esc(iss.description)}</div>
           <div class="muted" style="margin-top:4px">Fix: ${esc(iss.actionable_fix)}</div>
@@ -318,6 +344,17 @@ async function renderJobWorkspace() {
         </div>
       </div>
       ${historyPills ? `<div style="margin-bottom:12px;display:flex;gap:6px;flex-wrap:wrap">${historyPills}</div>` : ""}
+      ${
+        critic.early_stop_triggered
+          ? `<div class="issue-card minor" style="margin-bottom:12px">
+              <div class="job-item-top">
+                <strong>M17 Early-Stop Handoff Triggered</strong>
+                <span class="badge pass">→ ${esc(critic.recommended_downstream_handoff || "cycles_gpu")}</span>
+              </div>
+              <div class="muted" style="margin-top:4px">${esc(critic.early_stop_reason || "")}</div>
+            </div>`
+          : ""
+      }
       <div>${barsHtml}</div>
       ${critic.summary ? `<p class="muted" style="margin-top:10px">${esc(critic.summary)}</p>` : ""}
       ${issuesHtml}
@@ -382,6 +419,12 @@ async function renderJobWorkspace() {
     `;
   }
 
+  const stagePlanCls = plan ? "pass" : "";
+  const stageL2Cls = readiness.cycles_ready ? "pass" : revObj ? "fail" : "";
+  const stageCriticCls = criticCleared ? "pass" : critic ? "fail" : "major";
+  const stageCriticLbl = criticCleared ? "CLEARED" : critic ? "NEEDS FIX" : "REQUIRED";
+  const stageVideoCls = videos.length ? "pass" : "";
+
   ws.innerHTML = `
     <!-- Header Card -->
     <div class="card">
@@ -391,6 +434,15 @@ async function renderJobWorkspace() {
           <div class="muted">${esc(meta.revision_note || (detail.request && detail.request.raw_prompt) || "")}</div>
         </div>
         <div class="flex-row">${actionBtns}</div>
+      </div>
+      <div class="flex-row" style="gap:8px;flex-wrap:wrap;margin:10px 0 12px;font-size:12px">
+        <span class="badge ${stagePlanCls}">1. Storyboard ${plan ? "✓" : "—"}</span>
+        <span class="muted">→</span>
+        <span class="badge ${stageL2Cls}">2. Preview + L2 Gates ${readiness.cycles_ready ? "✓" : "…"}</span>
+        <span class="muted">→</span>
+        <span class="badge ${stageCriticCls}">3. Vision Critic (Mandatory): ${stageCriticLbl}</span>
+        <span class="muted">→</span>
+        <span class="badge ${stageVideoCls}">4. Final Video / Colab GPU ${videos.length ? "✓" : "—"}</span>
       </div>
       <div class="rev-strip">${revPillsHtml}</div>
     </div>
@@ -434,6 +486,41 @@ async function renderJobWorkspace() {
           </div>
         </div>
         <div class="check-grid">${checkEntries}</div>
+        ${
+          telemetry.phase1_metrics
+            ? `<div class="muted" style="margin-top:8px;font-size:12px">
+                <strong>Phase 1 L2:</strong>
+                M11 Penetrations: ${telemetry.bvh_penetration_count ?? "—"} (max ${telemetry.max_penetration_depth_mm ?? 0}mm) ·
+                M10 Contact: gap ${telemetry.contact_vertical_gap_mm ?? "—"}mm / slip ${telemetry.contact_tangential_slip_mm ?? "—"}mm ·
+                M01 Cam: ${telemetry.camera_trajectory_error_pct ?? "—"}% / ${telemetry.camera_heading_error_deg ?? "—"}° ·
+                M06 Timing: ±${telemetry.event_timing_error_frames ?? "—"}f
+              </div>`
+            : ""
+        }
+        ${
+          meta && meta.code_governance
+            ? `<div class="muted" style="margin-top:6px;font-size:12px">
+                <strong>Phase 2 L4 Gov:</strong>
+                M14 Named Params: ${
+                  meta.code_governance.M14_parameterization
+                    ? `${Math.round(Number(meta.code_governance.M14_parameterization.named_numeric_param_ratio || 0) * 100)}%`
+                    : "—"
+                }${
+                  meta.code_governance.M16_refinement_step &&
+                  meta.code_governance.M16_refinement_step.median_step_size_pct !== null &&
+                  meta.code_governance.M16_refinement_step.median_step_size_pct !== undefined
+                    ? ` · M16 Step: ${meta.code_governance.M16_refinement_step.median_step_size_pct}%`
+                    : ""
+                }${
+                  meta.status === "rolled_back_regression"
+                    ? ` · <span style="color:var(--red)">M15 ROLLED BACK → ${esc(meta.rolled_back_to || "")}</span>`
+                    : meta.code_governance.M15_regression
+                    ? ` · M15 Regressions: ${(meta.code_governance.M15_regression.regressed_checks || []).length}`
+                    : ""
+                }
+              </div>`
+            : ""
+        }
         <div class="muted" style="margin-top:10px">
           Scale: ${telemetry.max_dimension_m ?? "—"}m · Engine: ${esc(telemetry.render_engine || "—")} · Raytracing: ${telemetry.eevee_raytracing ? "ON" : "OFF"} · PBR: ${telemetry.pbr_material_ratio ?? "—"} · Motion: ${telemetry.motion_detected ? "YES" : "NO"}
         </div>
@@ -502,6 +589,7 @@ async function renderJobWorkspace() {
           <select id="revise-mode">
             <option value="preview">preview</option>
             <option value="final">final</option>
+            <option value="colab_cycles">colab_cycles (Colab T4 GPU)</option>
           </select>
           <button type="submit" class="btn btn-primary">Submit Incremental Revision</button>
           <span id="revise-feedback" class="muted"></span>
@@ -529,6 +617,109 @@ async function renderJobWorkspace() {
   ws.querySelectorAll("[data-lightbox-src]").forEach((el) => {
     el.addEventListener("click", () => openLightbox(el.dataset.lightboxSrc, el.dataset.lightboxCap));
   });
+
+  const triggerLocalVideoRender = async (btnEl) => {
+    if (!revObj) return;
+    const origText = btnEl.textContent;
+    btnEl.disabled = true;
+    btnEl.textContent = "Rendering MP4…";
+    try {
+      const res = await apiJson(
+        `/api/jobs/${encodeURIComponent(detail.job_id)}/revisions/${encodeURIComponent(revObj.revision)}/render-video`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ render_engine: "BLENDER_EEVEE" }),
+        }
+      );
+      document.getElementById("tasks-drawer").classList.remove("hidden");
+      loadTasks();
+      const poll = setInterval(async () => {
+        try {
+          const t = await apiJson(`/api/tasks/${encodeURIComponent(res.task_id)}`);
+          loadTasks();
+          if (t.status === "completed" || t.status === "failed") {
+            clearInterval(poll);
+            btnEl.disabled = false;
+            btnEl.textContent = origText;
+            if (t.status === "completed") {
+              await loadJobs(false);
+              await selectJob(detail.job_id, revObj.revision);
+            } else {
+              alert(`Video render failed: ${t.error || "Unknown error"}`);
+            }
+          }
+        } catch (_) {
+          clearInterval(poll);
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
+      }, 3000);
+    } catch (err) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+      alert(`Failed to start video render: ${err.message}`);
+    }
+  };
+
+  const triggerVisionCritic = async (btnEl) => {
+    if (!revObj) return;
+    const origText = btnEl.textContent;
+    btnEl.disabled = true;
+    btnEl.textContent = "Running Vision Critic…";
+    try {
+      const res = await apiJson(
+        `/api/jobs/${encodeURIComponent(detail.job_id)}/revisions/${encodeURIComponent(revObj.revision)}/run-critic`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        }
+      );
+      document.getElementById("tasks-drawer").classList.remove("hidden");
+      loadTasks();
+      const poll = setInterval(async () => {
+        try {
+          const t = await apiJson(`/api/tasks/${encodeURIComponent(res.task_id)}`);
+          loadTasks();
+          if (t.status === "completed" || t.status === "failed") {
+            clearInterval(poll);
+            btnEl.disabled = false;
+            btnEl.textContent = origText;
+            if (t.status === "completed") {
+              await loadJobs(false);
+              await selectJob(detail.job_id, revObj.revision);
+            } else {
+              alert(`Vision Critic failed: ${t.error || "Unknown error"}`);
+            }
+          }
+        } catch (_) {
+          clearInterval(poll);
+          btnEl.disabled = false;
+          btnEl.textContent = origText;
+        }
+      }, 2500);
+    } catch (err) {
+      btnEl.disabled = false;
+      btnEl.textContent = origText;
+      alert(`Failed to run Vision Critic: ${err.message}`);
+    }
+  };
+
+  const criticBtn = document.getElementById("btn-run-critic");
+  if (criticBtn) criticBtn.addEventListener("click", () => triggerVisionCritic(criticBtn));
+  const criticBtnInline = document.getElementById("btn-run-critic-inline");
+  if (criticBtnInline) criticBtnInline.addEventListener("click", () => triggerVisionCritic(criticBtnInline));
+
+  const renderBtn = document.getElementById("btn-render-local-video");
+  if (renderBtn) renderBtn.addEventListener("click", () => triggerLocalVideoRender(renderBtn));
+  const renderBtnInline = document.getElementById("btn-render-local-video-inline");
+  if (renderBtnInline) renderBtnInline.addEventListener("click", () => triggerLocalVideoRender(renderBtnInline));
+
+  const colabBtn = document.getElementById("btn-open-colab-modal");
+  if (colabBtn && revObj) {
+    colabBtn.addEventListener("click", () => openColabModal(detail.job_id, revObj, telemetry));
+  }
 
   const approveBtn = document.getElementById("btn-approve-plan");
   if (approveBtn) {
@@ -1296,6 +1487,90 @@ function openLightbox(src, caption) {
   document.getElementById("lightbox").classList.remove("hidden");
 }
 
+let _activeColabCtx = null;
+let _activeColabAuthSessionId = null;
+
+function _updateColabDownloadLink() {
+  if (!_activeColabCtx) return;
+  const { jobId, rev, fps } = _activeColabCtx;
+  const resVal = document.getElementById("colab-res").value;
+  const samples = document.getElementById("colab-samples").value;
+  const upgradeGlass = document.getElementById("colab-upgrade-glass").checked;
+  const saveDrive = document.getElementById("colab-save-drive").checked;
+  const params = new URLSearchParams();
+  if (resVal && resVal.includes("x")) {
+    const [w, h] = resVal.split("x");
+    params.set("width", w);
+    params.set("height", h);
+  }
+  if (fps) params.set("fps", String(fps));
+  params.set("samples", samples);
+  params.set("upgrade_glass", String(upgradeGlass));
+  params.set("save_to_drive", String(saveDrive));
+  const url = `/api/jobs/${encodeURIComponent(jobId)}/revisions/${encodeURIComponent(rev)}/colab-notebook?${params.toString()}`;
+  const link = document.getElementById("btn-colab-download-nb");
+  link.href = url;
+  link.download = `colab_cycles_${jobId}_${rev}.ipynb`;
+}
+
+async function refreshColabCliStatus() {
+  const badge = document.getElementById("colab-cli-status-badge");
+  const msg = document.getElementById("colab-cli-status-msg");
+  const runBtn = document.getElementById("btn-colab-cli-run");
+  const signInBtn = document.getElementById("btn-colab-auth-start");
+  const logoutBtn = document.getElementById("btn-colab-auth-logout");
+  const authBox = document.getElementById("colab-auth-box");
+  badge.className = "badge";
+  badge.textContent = "Checking…";
+  try {
+    const st = await apiJson("/api/colab/status");
+    if (st.installed && st.authenticated) {
+      badge.className = "badge pass";
+      badge.textContent = `Colab CLI ${st.version || ""} · Ready`;
+      msg.textContent = st.message || "Authenticated and ready for 1-click Free Tier T4 GPU rendering.";
+      runBtn.disabled = false;
+      signInBtn.classList.add("hidden");
+      logoutBtn.classList.remove("hidden");
+      authBox.classList.add("hidden");
+      _activeColabAuthSessionId = null;
+    } else if (st.installed) {
+      badge.className = "badge major";
+      badge.textContent = `Colab CLI ${st.version || ""} · Sign-In Needed`;
+      msg.textContent = "Click 'Sign In to Google Colab' below to authorize once (token is stored securely in macOS Keychain).";
+      runBtn.disabled = true;
+      signInBtn.classList.remove("hidden");
+      logoutBtn.classList.add("hidden");
+    } else {
+      badge.className = "badge fail";
+      badge.textContent = "Not Installed";
+      msg.textContent = st.message || "Install via: uv tool install google-colab-cli";
+      runBtn.disabled = true;
+      signInBtn.classList.add("hidden");
+      logoutBtn.classList.add("hidden");
+      authBox.classList.add("hidden");
+    }
+  } catch (err) {
+    badge.className = "badge fail";
+    badge.textContent = "Error";
+    msg.textContent = err.message;
+    runBtn.disabled = true;
+  }
+}
+
+function openColabModal(jobId, revObj, telemetry) {
+  const fr = (telemetry && telemetry.frame_range) || [1, 240];
+  const fps = (telemetry && telemetry.fps) || 24;
+  _activeColabCtx = { jobId, rev: revObj.revision, fps };
+  document.getElementById("colab-modal-subtitle").textContent =
+    `Job ${jobId} / ${revObj.revision} · Frames ${fr[0]}–${fr[1]} @ ${fps} fps · Free Tier Tesla T4 GPU`;
+  document.getElementById("colab-upload-feedback").textContent = "";
+  document.getElementById("colab-cli-feedback").textContent = "";
+  document.getElementById("colab-upload-mp4-input").value = "";
+  _updateColabDownloadLink();
+  document.getElementById("colab-modal").classList.remove("hidden");
+  refreshColabCliStatus();
+}
+
 /* ---------- Bootstrap ---------- */
 
 function init() {
@@ -1332,6 +1607,199 @@ function init() {
   });
   document.getElementById("lightbox").addEventListener("click", (e) => {
     if (e.target.id === "lightbox") document.getElementById("lightbox").classList.add("hidden");
+  });
+
+  // Colab Free Tier Modal listeners
+  const closeColab = () => document.getElementById("colab-modal").classList.add("hidden");
+  document.getElementById("btn-close-colab-modal").addEventListener("click", closeColab);
+  document.getElementById("colab-modal").addEventListener("click", (e) => {
+    if (e.target.id === "colab-modal") closeColab();
+  });
+  ["colab-res", "colab-samples", "colab-upgrade-glass", "colab-save-drive"].forEach((id) => {
+    document.getElementById(id).addEventListener("change", _updateColabDownloadLink);
+  });
+  document.getElementById("btn-colab-cli-refresh").addEventListener("click", refreshColabCliStatus);
+
+  document.getElementById("btn-colab-auth-start").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-colab-auth-start");
+    const fb = document.getElementById("colab-cli-feedback");
+    const authBox = document.getElementById("colab-auth-box");
+    const linkEl = document.getElementById("link-colab-auth-url");
+    const codeInput = document.getElementById("colab-auth-code-input");
+    btn.disabled = true;
+    fb.style.color = "";
+    fb.textContent = "Generating Google OAuth2 authorization URL…";
+
+    // Open popup synchronously inside the click gesture so Chrome/Safari does not block it
+    let authPopup = null;
+    try {
+      authPopup = window.open("", "_blank");
+      if (authPopup && authPopup.document) {
+        authPopup.document.title = "Connecting to Google Colab Sign-In…";
+        authPopup.document.body.innerHTML =
+          '<div style="font-family:system-ui,sans-serif;padding:40px;color:#e2e8f0;background:#0f172a;min-height:100vh"><h2>Connecting to Google Sign-In…</h2><p>Please wait 1–2 seconds while Studio obtains your Google Colab authorization URL.</p></div>';
+      }
+    } catch (_) {
+      authPopup = null;
+    }
+
+    try {
+      const res = await apiJson("/api/colab/auth/start", { method: "POST" });
+      if (res.already_authenticated) {
+        if (authPopup && !authPopup.closed) authPopup.close();
+        fb.textContent = res.message || "Already signed in!";
+        await refreshColabCliStatus();
+        return;
+      }
+      _activeColabAuthSessionId = res.auth_session_id;
+      linkEl.href = res.auth_url;
+      codeInput.value = "";
+      authBox.classList.remove("hidden");
+      fb.textContent = res.message || "Approve access in the Google tab, then paste the authorization code above.";
+      if (authPopup && !authPopup.closed) {
+        authPopup.location.href = res.auth_url;
+      } else {
+        window.open(res.auth_url, "_blank", "noopener");
+      }
+      codeInput.focus();
+    } catch (err) {
+      if (authPopup && !authPopup.closed) authPopup.close();
+      fb.style.color = "var(--red)";
+      fb.textContent = `Could not start Google sign-in: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById("colab-auth-code-input").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      document.getElementById("btn-colab-auth-submit").click();
+    }
+  });
+
+  document.getElementById("btn-colab-auth-submit").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-colab-auth-submit");
+    const fb = document.getElementById("colab-cli-feedback");
+    const code = (document.getElementById("colab-auth-code-input").value || "").trim();
+    if (!_activeColabAuthSessionId) {
+      fb.textContent = "Click 'Sign In to Google Colab' first to start a login session.";
+      return;
+    }
+    if (!code) {
+      fb.textContent = "Please paste the authorization code from Google first.";
+      return;
+    }
+    btn.disabled = true;
+    fb.textContent = "Exchanging authorization code with Google…";
+    try {
+      const res = await apiJson("/api/colab/auth/submit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ auth_session_id: _activeColabAuthSessionId, code }),
+      });
+      _activeColabAuthSessionId = null;
+      fb.textContent = res.message || "Signed in! Ready to render on Colab T4 GPU.";
+      await refreshColabCliStatus();
+    } catch (err) {
+      fb.textContent = `Sign-in failed: ${err.message}`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById("btn-colab-auth-logout").addEventListener("click", async () => {
+    const fb = document.getElementById("colab-cli-feedback");
+    fb.textContent = "Signing out of Google Colab CLI…";
+    try {
+      const res = await apiJson("/api/colab/auth/logout", { method: "POST" });
+      fb.textContent = res.message || "Signed out.";
+      await refreshColabCliStatus();
+    } catch (err) {
+      fb.textContent = `Sign-out failed: ${err.message}`;
+    }
+  });
+  document.getElementById("btn-colab-cli-run").addEventListener("click", async () => {
+    if (!_activeColabCtx) return;
+    const { jobId, rev, fps } = _activeColabCtx;
+    const fb = document.getElementById("colab-cli-feedback");
+    const runBtn = document.getElementById("btn-colab-cli-run");
+    const resVal = document.getElementById("colab-res").value;
+    const payload = {
+      fps: fps || 24,
+      samples: document.getElementById("colab-samples").value,
+      upgrade_glass: document.getElementById("colab-upgrade-glass").checked,
+      gpu: "T4",
+    };
+    if (resVal && resVal.includes("x")) {
+      const [w, h] = resVal.split("x");
+      payload.width = parseInt(w, 10);
+      payload.height = parseInt(h, 10);
+    }
+    runBtn.disabled = true;
+    fb.textContent = "Launching Colab CLI T4 GPU render task…";
+    try {
+      const res = await apiJson(
+        `/api/jobs/${encodeURIComponent(jobId)}/revisions/${encodeURIComponent(rev)}/render-colab-cli`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
+      fb.textContent = `Task ${res.task_id} started on Colab Free Tier T4 GPU. Tracking live progress in Background Tasks…`;
+      document.getElementById("tasks-drawer").classList.remove("hidden");
+      loadTasks();
+      const poll = setInterval(async () => {
+        try {
+          const t = await apiJson(`/api/tasks/${encodeURIComponent(res.task_id)}`);
+          loadTasks();
+          if (t.status === "completed" || t.status === "failed") {
+            clearInterval(poll);
+            runBtn.disabled = false;
+            if (t.status === "completed") {
+              fb.textContent = "Colab Cycles MP4 downloaded! Refreshing Studio player…";
+              await loadJobs(false);
+              await selectJob(jobId, rev);
+              setTimeout(closeColab, 800);
+            } else {
+              fb.textContent = `Colab CLI render failed: ${t.error || "Unknown error"}`;
+            }
+          }
+        } catch (_) {
+          clearInterval(poll);
+          runBtn.disabled = false;
+        }
+      }, 4000);
+    } catch (err) {
+      runBtn.disabled = false;
+      fb.textContent = `Failed: ${err.message}`;
+    }
+  });
+  document.getElementById("btn-colab-upload-mp4").addEventListener("click", async () => {
+    if (!_activeColabCtx) return;
+    const input = document.getElementById("colab-upload-mp4-input");
+    const fb = document.getElementById("colab-upload-feedback");
+    if (!input.files || !input.files.length) {
+      fb.textContent = "Please choose the rendered .mp4 file downloaded from Colab first.";
+      return;
+    }
+    const fd = new FormData();
+    fd.append("file", input.files[0]);
+    fb.textContent = "Uploading Cycles MP4…";
+    try {
+      const { jobId, rev } = _activeColabCtx;
+      const res = await apiJson(
+        `/api/jobs/${encodeURIComponent(jobId)}/revisions/${encodeURIComponent(rev)}/upload-cycles-video`,
+        { method: "POST", body: fd }
+      );
+      fb.textContent = `Uploaded ${res.filename} (${fmtBytes(res.size_bytes)}). Refreshing player…`;
+      await loadJobs(false);
+      await selectJob(jobId, rev);
+      setTimeout(closeColab, 800);
+    } catch (err) {
+      fb.textContent = `Upload failed: ${err.message}`;
+    }
   });
 
   setupCreateJobForm();

@@ -72,20 +72,35 @@ class BenchmarkCaseResult(BaseModel):
     motion_detected: bool = False
     pbr_material_ratio: float = 0.0
     downstream_readiness: dict[str, Any] | None = None
+    bvh_penetration_count: int | None = None
+    contact_vertical_gap_mm: float | None = None
+    contact_tangential_slip_mm: float | None = None
+    camera_trajectory_error_pct: float | None = None
+    camera_heading_error_deg: float | None = None
+    event_timing_error_frames: int | None = None
+    phase1_gates_passed: bool | None = None
     diff_changed_lines: int | None = None
     diff_ratio: float | None = None
 
-    # L3: Reference-Conditioned Vision Critic
+    # L3: Reference-Conditioned Vision Critic (Mandatory Stage)
+    critic_evaluated: bool = False
     critic_passed: bool = False
     critic_overall_score: float | None = None
     critic_min_score: int | None = None
     critic_scores: dict[str, int] | None = None
     critic_model: str | None = None
 
-    # L4: Closed-Loop Refinement
+    # L4: Closed-Loop Refinement & Phase 2 Governance (M14/M15/M16/M17)
     critic_rounds: int = 0
     score_delta: float | None = None
     elapsed_seconds: float = 0.0
+    named_numeric_param_ratio: float | None = None
+    patch_recheck_rate: float | None = None
+    regression_failure_rate: float | None = None
+    rollback_count: int = 0
+    median_tuning_step_pct: float | None = None
+    early_stop_triggered: bool = False
+    early_stop_reason: str | None = None
 
 
 class BenchmarkRunSummary(BaseModel):
@@ -128,18 +143,27 @@ class BenchmarkRunSummary(BaseModel):
             "",
             "## Per-Case Results",
             "",
-            "| Case ID | Track | Status | Exec | Cycles Ready | I2V Ready | Readiness | Critic Score | Rounds | Delta | Diff Ratio |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| Case ID | Track | Status | Exec | Cycles Ready | I2V Ready | Phase1 L2 | Readiness | Critic Score | Rounds | Delta | Diff Ratio | Gov(P2) |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for res in self.results:
             c_score = f"{res.critic_overall_score:.2f}" if res.critic_overall_score is not None else "—"
             delta = f"{res.score_delta:+.2f}" if res.score_delta is not None else "—"
             i2v = "—" if res.i2v_ready is None else ("PASS" if res.i2v_ready else "FAIL")
+            p1 = "—" if res.phase1_gates_passed is None else ("PASS" if res.phase1_gates_passed else "FAIL")
             diff_r = f"{res.diff_ratio:.3f}" if res.diff_ratio is not None else "—"
+            gov_parts: list[str] = []
+            if res.named_numeric_param_ratio is not None:
+                gov_parts.append(f"P:{res.named_numeric_param_ratio:.2f}")
+            if res.rollback_count > 0:
+                gov_parts.append(f"RB:{res.rollback_count}")
+            if res.early_stop_triggered:
+                gov_parts.append("ES")
+            gov_str = " ".join(gov_parts) if gov_parts else "—"
             lines.append(
                 f"| `{res.case_id}` | `{res.track}` | `{res.status}` | "
                 f"{'OK' if res.exec_success else 'FAIL'} | "
                 f"{'PASS' if res.cycles_ready else 'FAIL'} | "
-                f"{i2v} | {res.readiness_score:.2f} | {c_score} | {res.critic_rounds} | {delta} | {diff_r} |"
+                f"{i2v} | {p1} | {res.readiness_score:.2f} | {c_score} | {res.critic_rounds} | {delta} | {diff_r} | {gov_str} |"
             )
         return "\n".join(lines) + "\n"

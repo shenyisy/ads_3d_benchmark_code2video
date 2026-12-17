@@ -326,8 +326,102 @@ def update_revision_status(
     job_meta = _read_json(job_meta_path) or {"job_id": rev_ctx.job_id}
     job_meta["status"] = status
     job_meta["latest_revision"] = rev_ctx.revision
+    if status == "success":
+        job_meta["active_revision"] = rev_ctx.revision
     job_meta["updated_at"] = now
     _write_json(job_meta_path, job_meta)
+
+
+def update_revision_meta(
+    job_id: str,
+    revision: str,
+    extra: dict[str, Any],
+    jobs_root: Path | None = None,
+) -> None:
+    """Merge additional metadata fields into revisions/<revision>/revision_meta.json."""
+    root = (jobs_root or DEFAULT_JOBS_DIR).resolve()
+    resolved_job_id = validate_identifier(job_id, "job_id")
+    resolved_rev = validate_identifier(revision, "revision")
+    rev_dir = root / resolved_job_id / "revisions" / resolved_rev
+    if not rev_dir.is_dir():
+        raise FileNotFoundError(
+            f"Revision '{resolved_rev}' not found for job '{resolved_job_id}'."
+        )
+    rev_meta_path = rev_dir / "revision_meta.json"
+    rev_meta = _read_json(rev_meta_path) or {
+        "job_id": resolved_job_id,
+        "revision": resolved_rev,
+    }
+    rev_meta.update(extra)
+    rev_meta["updated_at"] = _utc_now_iso()
+    _write_json(rev_meta_path, rev_meta)
+
+
+def mark_revision_rolled_back(
+    job_id: str,
+    revision: str,
+    rollback_to: str,
+    regression_report: dict[str, Any],
+    jobs_root: Path | None = None,
+) -> None:
+    """Mark a regressed revision as rolled back and restore active_revision pointer."""
+    root = (jobs_root or DEFAULT_JOBS_DIR).resolve()
+    resolved_job_id = validate_identifier(job_id, "job_id")
+    resolved_rev = validate_identifier(revision, "revision")
+    resolved_target = validate_identifier(rollback_to, "rollback_to")
+    job_dir = root / resolved_job_id
+    rev_dir = job_dir / "revisions" / resolved_rev
+    if not rev_dir.is_dir():
+        raise FileNotFoundError(
+            f"Revision '{resolved_rev}' not found for job '{resolved_job_id}'."
+        )
+
+    now = _utc_now_iso()
+    rev_meta_path = rev_dir / "revision_meta.json"
+    rev_meta = _read_json(rev_meta_path) or {
+        "job_id": resolved_job_id,
+        "revision": resolved_rev,
+    }
+    rev_meta["status"] = "rolled_back_regression"
+    rev_meta["rolled_back_to"] = resolved_target
+    rev_meta["regression_report"] = regression_report
+    rev_meta["updated_at"] = now
+    _write_json(rev_meta_path, rev_meta)
+
+    job_meta_path = job_dir / "job_meta.json"
+    job_meta = _read_json(job_meta_path) or {"job_id": resolved_job_id}
+    job_meta["status"] = "rolled_back"
+    job_meta["active_revision"] = resolved_target
+    job_meta["latest_revision"] = resolved_rev
+    job_meta["updated_at"] = now
+    _write_json(job_meta_path, job_meta)
+
+
+def read_active_revision(
+    job_id: str,
+    jobs_root: Path | None = None,
+) -> dict[str, Any]:
+    """Read the current active (non-rolled-back) baseline revision for patching/finalizing."""
+    root = (jobs_root or DEFAULT_JOBS_DIR).resolve()
+    resolved_job_id = validate_identifier(job_id, "job_id")
+    job_dir = root / resolved_job_id
+    if not job_dir.is_dir():
+        raise FileNotFoundError(f"Job '{resolved_job_id}' not found.")
+
+    job_meta = _read_json(job_dir / "job_meta.json") or {}
+    active_rev = job_meta.get("active_revision")
+    if isinstance(active_rev, str) and active_rev:
+        active_dir = job_dir / "revisions" / active_rev
+        if active_dir.is_dir():
+            return read_revision(job_id=resolved_job_id, revision=active_rev, jobs_root=root)
+
+    rev_dirs = _list_revision_dirs(job_dir / "revisions")
+    for rev_dir in reversed(rev_dirs):
+        meta = _read_json(rev_dir / "revision_meta.json") or {}
+        if meta.get("status") != "rolled_back_regression":
+            return read_revision(job_id=resolved_job_id, revision=rev_dir.name, jobs_root=root)
+
+    return read_revision(job_id=resolved_job_id, revision=None, jobs_root=root)
 
 
 def read_revision(

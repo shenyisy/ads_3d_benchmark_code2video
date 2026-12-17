@@ -91,6 +91,18 @@ def evaluate_case_artifacts(
     overall_ready = bool(readiness.get("overall_ready", False))
     readiness_score = float(readiness.get("readiness_score", 0.0))
 
+    phase1_gates_passed: bool | None = None
+    if isinstance(telemetry.get("phase1_metrics"), dict):
+        p1_flags = [
+            telemetry.get("collision_safety_sanity"),
+            telemetry.get("contact_placement_sanity"),
+            telemetry.get("camera_trajectory_sanity"),
+            telemetry.get("timing_alignment_sanity"),
+        ]
+        p1_eval = [v for v in p1_flags if v is not None]
+        if p1_eval:
+            phase1_gates_passed = all(bool(v) for v in p1_eval)
+
     # For Critic metrics, look across all critic reports in the job (especially if final rev was render_final of best preview rev).
     critic_reports = job_store.list_critic_reports(job_id=job_id, jobs_root=jobs_root)
     critic_rounds = len(critic_reports)
@@ -125,7 +137,49 @@ def evaluate_case_artifacts(
             len(script_text.splitlines()),
         )
 
-    if exec_success and overall_ready and (critic_passed or not critic_reports):
+    # Phase 2 L4 Governance aggregation (M14/M15/M16/M17)
+    target_gov = (meta.get("code_governance") or {}) if isinstance(meta, dict) else {}
+    m14_gov = target_gov.get("M14_parameterization") or {}
+    m16_gov = target_gov.get("M16_refinement_step") or {}
+    named_numeric_param_ratio = m14_gov.get("named_numeric_param_ratio")
+    median_tuning_step_pct = m16_gov.get("median_step_size_pct")
+
+    patched_revs = [
+        r for r in revisions if isinstance((r.get("meta") or {}).get("code_governance"), dict)
+        and "M15_regression" in (r.get("meta") or {}).get("code_governance", {})
+    ]
+    rollback_count = sum(
+        1 for r in revisions if (r.get("meta") or {}).get("status") == "rolled_back_regression"
+    )
+    patch_recheck_rate: float | None = None
+    regression_failure_rate: float | None = None
+    if patched_revs:
+        rechecked = sum(
+            1
+            for r in patched_revs
+            if ((r.get("meta") or {}).get("code_governance") or {})
+            .get("M15_regression", {})
+            .get("recheck_executed")
+        )
+        patch_recheck_rate = round(rechecked / len(patched_revs), 3)
+        reg_rates = [
+            float(
+                ((r.get("meta") or {}).get("code_governance") or {})
+                .get("M15_regression", {})
+                .get("regression_failure_rate", 0.0)
+            )
+            for r in patched_revs
+        ]
+        regression_failure_rate = round(sum(reg_rates) / len(reg_rates), 4)
+
+    early_stop_triggered = bool(latest_critic.get("early_stop_triggered", False)) if latest_critic else False
+    early_stop_reason = latest_critic.get("early_stop_reason") if latest_critic else None
+
+    critic_evaluated = bool(critic_reports)
+    critic_stage_ok = bool(
+        critic_evaluated and (critic_passed or (early_stop_triggered and overall_ready))
+    )
+    if exec_success and overall_ready and critic_stage_ok:
         status = "passed"
     elif exec_success:
         status = "completed_below_gate"
@@ -155,8 +209,16 @@ def evaluate_case_artifacts(
         motion_detected=bool(telemetry.get("motion_detected", False)),
         pbr_material_ratio=float(telemetry.get("pbr_material_ratio", 0.0)),
         downstream_readiness=readiness or None,
+        bvh_penetration_count=telemetry.get("bvh_penetration_count"),
+        contact_vertical_gap_mm=telemetry.get("contact_vertical_gap_mm"),
+        contact_tangential_slip_mm=telemetry.get("contact_tangential_slip_mm"),
+        camera_trajectory_error_pct=telemetry.get("camera_trajectory_error_pct"),
+        camera_heading_error_deg=telemetry.get("camera_heading_error_deg"),
+        event_timing_error_frames=telemetry.get("event_timing_error_frames"),
+        phase1_gates_passed=phase1_gates_passed,
         diff_changed_lines=diff_changed_lines,
         diff_ratio=diff_ratio,
+        critic_evaluated=critic_evaluated,
         critic_passed=critic_passed,
         critic_overall_score=critic_overall_score,
         critic_min_score=critic_min_score,
@@ -165,6 +227,13 @@ def evaluate_case_artifacts(
         critic_rounds=critic_rounds,
         score_delta=score_delta,
         elapsed_seconds=round(elapsed_seconds, 2),
+        named_numeric_param_ratio=named_numeric_param_ratio,
+        patch_recheck_rate=patch_recheck_rate,
+        regression_failure_rate=regression_failure_rate,
+        rollback_count=rollback_count,
+        median_tuning_step_pct=median_tuning_step_pct,
+        early_stop_triggered=early_stop_triggered,
+        early_stop_reason=early_stop_reason,
     )
 
 

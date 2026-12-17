@@ -1,0 +1,180 @@
+{
+  "schema_version": "llm-code2video-metrics-v1.0",
+  "source_reference": "https://nvlabs.github.io/Sana/Can-LLMs-Replace-Video-Diffusion/",
+  "scope_policy": {
+    "optimize_in_code": [
+      "layered_structure",
+      "prompt_and_script_beats",
+      "frame_level_timing",
+      "spatial_and_multiview_consistency",
+      "kinematics_and_collision_safety",
+      "parameterized_refinement_efficiency",
+      "clean_downstream_guide"
+    ],
+    "delegate_to_downstream_cycles_or_diffusion": [
+      "photorealistic_micro_textures",
+      "human_skin_hair_acting",
+      "breaking_wave_foam_and_cloth_fray",
+      "unobserved_novel_view_hallucination"
+    ]
+  },
+  "core_metrics_gates": {
+    "M01_camera_trajectory_error_pct_max": 2.0,
+    "M01_camera_heading_error_deg_max": 1.5,
+    "M02_geometry_scale_rel_error_pct_max": 5.0,
+    "M02_relative_depth_absrel_pct_max": 6.0,
+    "M03_pbr_material_ratio_min": 0.85,
+    "M03_default_primitive_names_max": 0,
+    "M04_representation_mode": "explicit_mesh_or_hybrid_asset",
+    "M05_atomic_beat_recall_min": 1.0,
+    "M05_unrequested_hallucinated_objects_max": 0,
+    "M06_event_timing_error_frames_max": 2,
+    "M06_cut_timing_error_frames_max": 0,
+    "M07_velocity_curve_corr_min": 0.9,
+    "M08_static_state_drift_max": 0.0,
+    "M08_revisit_spatial_ssim_min": 0.85,
+    "M09_multiview_world_matrix_delta_max": 0.0,
+    "M10_contact_tangential_slip_mm_max": 0.1,
+    "M10_contact_vertical_gap_mm_max": 0.5,
+    "M11_bvh_mesh_penetrations_max": 0,
+    "M11_min_part_clearance_mm_min": 1.0,
+    "M12_camera_angular_vel_deg_s_max": 180.0,
+    "M13_counterfactual_edit_diff_ratio_max": 0.15,
+    "M14_named_numeric_param_ratio_min": 0.7,
+    "M15_patch_regression_recheck_rate_min": 1.0,
+    "M15_regression_failure_rate_max": 0.0,
+    "M16_refinement_median_step_size_pct_range": [
+      10.0,
+      25.0
+    ],
+    "M16_patch_line_diff_ratio_max": 0.4,
+    "M17_early_stop_min_score_delta": 0.25,
+    "M17_early_stop_patience_rounds": 2,
+    "M17_handoff_on_visual_prior_only_defects": true,
+    "M18_skill_reuse_target_speedup_x": 5.0,
+    "M18_external_asset_intact_required": true
+  },
+  "phase1_runtime_tolerances": {
+    "M11_penetration_depth_tolerance_mm": 1.0,
+    "M10_grounded_band_mm": 5.0,
+    "M01_dense_sample_max_frames": 61
+  },
+  "implementation_roadmap": {
+    "phase_1": {
+      "name": "L2 Deterministic Geometry, Contact, Camera & Timing Gates",
+      "status": "implemented",
+      "metrics": [
+        "M01",
+        "M03",
+        "M06",
+        "M10",
+        "M11"
+      ]
+    },
+    "phase_2": {
+      "name": "L4 Closed-Loop Governance, AST Parameterization & Early-Stop Handoff",
+      "status": "implemented",
+      "metrics": [
+        "M14",
+        "M15",
+        "M16",
+        "M17"
+      ]
+    },
+    "phase_3": {
+      "name": "Multi-Shot Storyboard Beat Recall, Spatial Persistence & Kinematics",
+      "status": "planned",
+      "metrics": [
+        "M02",
+        "M05",
+        "M07",
+        "M08",
+        "M09",
+        "M12"
+      ]
+    },
+    "phase_4": {
+      "name": "Commercial Skill Library, Counterfactual Editability & Bidirectional Handoff",
+      "status": "planned",
+      "metrics": [
+        "M04",
+        "M13",
+        "M18"
+      ]
+    }
+  },
+  "metrics_comparison": {
+    "M01": {
+      "existing": "camera_displacement_m / camera_rotation_delta_deg (binary motion_sanity)",
+      "status": "implemented_phase1"
+    },
+    "M02": {
+      "existing": "scale_sanity ([0.02, 15.0]m) & scale_target_gate",
+      "status": "configured_phase3_depth"
+    },
+    "M03": {
+      "existing": "scene_hygiene (0 default names) & material_pbr_sanity (upgraded 0.80 -> 0.85)",
+      "status": "implemented_phase1"
+    },
+    "M04": {
+      "existing": "implicit explicit/hybrid mesh workflow",
+      "status": "configured_phase4"
+    },
+    "M05": {
+      "existing": "coarse 5x5 BARS reference_and_design_fidelity score",
+      "status": "configured_phase3"
+    },
+    "M06": {
+      "existing": "frame_count_exact in spec_gate",
+      "status": "implemented_phase1"
+    },
+    "M07": {
+      "existing": "none",
+      "status": "configured_phase3"
+    },
+    "M08": {
+      "existing": "none",
+      "status": "configured_phase3"
+    },
+    "M09": {
+      "existing": "none",
+      "status": "configured_phase3"
+    },
+    "M10": {
+      "existing": "none",
+      "status": "implemented_phase1"
+    },
+    "M11": {
+      "existing": "none",
+      "status": "implemented_phase1"
+    },
+    "M12": {
+      "existing": "none",
+      "status": "configured_phase3"
+    },
+    "M13": {
+      "existing": "Track C incremental_edit diff_ratio",
+      "status": "configured_phase4"
+    },
+    "M14": {
+      "existing": "Python AST SCENE_PARAMS & named numeric ratio in code_governance.py",
+      "status": "implemented_phase2"
+    },
+    "M15": {
+      "existing": "100% patch L1/L2/Spec regression re-check + automatic rollback in blender_tools.py",
+      "status": "implemented_phase2"
+    },
+    "M16": {
+      "existing": "AST shared-parameter median tuning step % + line diff locality in code_governance.py",
+      "status": "implemented_phase2"
+    },
+    "M17": {
+      "existing": "Critic defect_class (structural_code vs visual_prior_only) + early-stop handoff policy",
+      "status": "implemented_phase2"
+    },
+    "M18": {
+      "existing": "Colab Cycles export + cycles_ready/i2v_ready",
+      "status": "configured_phase4"
+    }
+  }
+}

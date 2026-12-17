@@ -59,13 +59,17 @@ Telemetry collected by `ads_video_agent/blender_runner.py` directly inside Blend
 
 1. **`cycles_ready`** (Handoff to offline GPU path tracing in `.blend`):
    - `scale_sanity`: Foreground world bounding box max dimension in `[0.02, 15.0]` meters (prevents millimeter/kilometer import units from breaking DOF, subsurface, and light falloff).
-   - `material_pbr_sanity`: At least 1 material on foreground meshes and `pbr_material_ratio >= 0.8` (materials contain `Principled BSDF` nodes).
-   - `scene_hygiene`: Zero default primitive object names (`Cube`, `Sphere`, `Cylinder`, `Cone`, `Torus`, `Icosphere`, `Monkey`) on foreground meshes, `has_active_camera == True`, and `foreground_part_count >= 1`.
+   - `material_pbr_sanity` (**M03**): At least 1 material on foreground meshes and `pbr_material_ratio >= 0.85` (configured in `benchmarks/code2video_optimization_metrics.json`; materials contain `Principled BSDF` nodes).
+   - `scene_hygiene` (**M03**): Zero default primitive object names (`Cube`, `Sphere`, `Cylinder`, `Cone`, `Torus`, `Icosphere`, `Monkey`) on foreground meshes, `has_active_camera == True`, and `foreground_part_count >= 1`.
+   - `collision_safety_sanity` (**M11**, Phase 1): World-space triangulated `BVHTree.FromBMesh` pairwise overlap check across sampled keyframes with `1.0 mm` triangle-plane crossing depth filter (`bvh_penetration_count == 0`; coplanar flush seams and fluid immersion such as dip-tube-in-liquid are separated from rigid-rigid collisions).
+   - `contact_placement_sanity` (**M10**, Phase 1): Downward raycast from grounded foreground parts onto support meshes (`Studio_Plinth`/`Studio_Floor`/`Studio_Backdrop`) verifying `contact_vertical_gap_mm <= 0.5 mm` and `contact_tangential_slip_mm <= 0.1 mm`.
 
 2. **`i2v_ready`** (Handoff to generative I2V/V2V models such as Seedance — evaluated when preview frames are rendered; `None` in `--telemetry-only`):
    - `exposure_sanity`: Every rendered preview keyframe satisfies `0.03 <= mean <= 0.90`, `std >= 0.03`, `highlight_clip_ratio <= 0.15` (pixels with luma > 0.98), and `crushed_black_ratio <= 0.75` (pixels with luma < 0.02).
    - `framing_sanity`: Minimum foreground camera frustum visibility across planned preview frames (`min_camera_view_ratio >= 0.7`).
    - `motion_sanity`: Evaluates camera and foreground object transforms across keyframe sweep (`camera_displacement_m > 1e-3`, `camera_rotation_delta_deg > 1.0`, or `max_object_displacement_m > 1e-3`).
+   - `camera_trajectory_sanity` (**M01**, Phase 1): Dense camera sampling verifying `camera_trajectory_error_pct <= 2.0%` (planned waypoint ATE or 2nd-order smoothness residual) and `camera_heading_error_deg <= 1.5°`.
+   - `timing_alignment_sanity` (**M06**, Phase 1): Blender 5.3 layered-action F-Curve & `timeline_markers` inspection verifying keyframes fall within `[frame_start, frame_end]`, `event_timing_error_frames <= 2`, and `cut_timing_error_frames <= 0` against `plan.json`.
    - `preview_frames_non_blank`: All preview PNGs pass non-blank thresholds.
 
 3. **`readiness_score`**: Fraction of evaluated (non-`None`) boolean checks passing in `[0.0, 1.0]`. `overall_ready` is `cycles_ready` when `--telemetry-only`, or `cycles_ready and i2v_ready` in preview/final mode.
@@ -78,7 +82,7 @@ Telemetry collected by `ads_video_agent/blender_runner.py` directly inside Blend
 
 ## 4. Multi-Provider Reference-Conditioned 5×5 BARS Vision Critic (`v2.0-commercial-bars`)
 
-The Vision Critic (`ads_video_agent/critic_tools.py`) enforces **Evidence-First** structured output (`evidence` schema fields ordered before `scores`), runs at `temperature=0.0` over `1280x720` preview keyframes, supports up to `DEFAULT_MAX_CRITIC_ROUNDS = 3`, decouples judge provider/model from generator model, and applies a configurable pass gate (further tightened when `commercial_spec.json` defines `gates`):
+The Vision Critic (`ads_video_agent/critic_tools.py`) is a **hard-enforced mandatory stage** in the generation workflow: `render_final_revision`, `benchmarks/evaluator.py`, `commercial_spec.evaluate_spec_gates`, and Studio UI final-render endpoints block final video/Colab export and benchmark `passed` status until `evaluate_preview_with_critic` has evaluated the revision and returned `render_final`, `handoff_downstream_early_stop`, or `max_rounds_reached`. It enforces **Evidence-First** structured output (`evidence` schema fields ordered before `scores`), runs at `temperature=0.0` over `1280x720` preview keyframes, supports up to `DEFAULT_MAX_CRITIC_ROUNDS = 3`, decouples judge provider/model from generator model, and applies a configurable pass gate (further tightened when `commercial_spec.json` defines `gates`):
 
 `passed = (overall_score >= pass_threshold) and (min_score >= min_criterion_floor) and (zero critical issues) and (zero major issues if spec.gates.forbid_major_issues)`
 
@@ -130,9 +134,14 @@ The suite (`benchmarks/generate_seed_refs.py`, `benchmarks/cases/`) contains **9
 ### 5.1 Four Evaluation Layers (L1–L4)
 
 - **L1 (Execution & Artifacts)**: Python syntax check, Blender headless execution success, non-empty `final.blend`, `ffprobe`-validated `final.mp4` dimensions, frame count, and bitrate.
-- **L2 (Downstream Readiness, Spec Gates & Edit Locality)**: `cycles_ready`, `i2v_ready`, `readiness_score`, `spec_gate`, `pbr_material_ratio`, `min_camera_view_ratio`, `motion_detected`, `diff_changed_lines`, and `diff_ratio` (Track C).
+- **L2 (Downstream Readiness, Phase 1 Deterministic Gates, Spec Gates & Edit Locality)**: `cycles_ready`, `i2v_ready`, `readiness_score`, `spec_gate`, `pbr_material_ratio`, `min_camera_view_ratio`, `motion_detected`, Phase 1 gates (`bvh_penetration_count`, `contact_vertical_gap_mm`, `contact_tangential_slip_mm`, `camera_trajectory_error_pct`, `camera_heading_error_deg`, `event_timing_error_frames`), `diff_changed_lines`, and `diff_ratio` (Track C). All 18 Code2Video optimization thresholds (`M01`–`M18`) and Phase 1–4 rollout status are centrally configured in `benchmarks/code2video_optimization_metrics.json` (loaded via `ads_video_agent/metrics_config.py` and exposed at `GET /api/metrics/config`).
 - **L3 (Multi-Provider Vision Critic)**: `critic_passed`, `overall_score`, `min_score`, per-criterion breakdown under independent `CRITIC_PROVIDER` / `CRITIC_MODEL`.
-- **L4 (Closed-Loop Refinement)**: `critic_rounds`, score improvement delta (`last_round - first_round`), end-to-end latency.
+- **L4 (Closed-Loop Refinement & Phase 2 Governance — `ads_video_agent/code_governance.py`)**:
+  - `critic_rounds`, score improvement delta (`last_round - first_round`), end-to-end latency.
+  - **M14 (AST Parameterization)**: Python `ast` static check of top-level `SCENE_PARAMS` & `named_numeric_param_ratio >= 0.70`.
+  - **M15 (100% Patch Regression Re-Check & Auto-Rollback)**: Every `patch_job_script` re-runs L1/L2/Phase 1/Spec gates against the active baseline; any previously passing check that regresses (`True -> False` or execution failure) triggers `status = "rolled_back_regression"` and restores `active_revision` while preserving audit diffs.
+  - **M16 (Median Parameter Tuning Step Size)**: AST diff tracks `median_step_size_pct` (target `10%–25%`) and `line_diff_ratio <= 0.40`.
+  - **M17 (Defect Classification & Early-Stop Handoff)**: Vision Critic classifies every issue as `structural_code` vs `visual_prior_only`; once L2 gates pass and only `visual_prior_only` defects remain (or marginal gain `< 0.25` for 2 consecutive rounds), `evaluate_preview_with_critic` returns `next_action = "handoff_downstream_early_stop"` routing to Cycles GPU / Seedance I2V.
 
 ---
 
@@ -180,4 +189,7 @@ A FastAPI + dark-mode Lookdev & Benchmark web workspace (`studio/app.py`, `studi
 To bridge deterministic local Eevee pre-vis (`final.blend`) to photorealistic glass/liquid path tracing without requiring local NVIDIA GPUs:
 - **`scripts/cycles_render_entry.py`**: Headless Blender 5.3 Cycles GPU renderer supporting `OPTIX` -> `CUDA` auto-detection, GPU denoising (`OPTIX` / `OPENIMAGEDENOISE`), adaptive sampling, resumable PNG frame sequences (`--skip-existing`), fast keyframe pre-checks (`--only-frames 1,240`), and `--upgrade-cycles-glass` (restoring physical `IOR=1.50` crystal refraction, translucent `Volume Absorption` liquid lookdev, and multi-light shadows).
 - **`notebooks/colab_cycles_render.ipynb`**: Reusable Google Colab Free Tier (**Tesla T4 GPU**) notebook that installs Blender 5.3.0 Linux x64, runs a 2-frame speed check, auto-paces 240-frame 1920×1080 rendering within Free Tier limits, encodes `CRF 17` H.264 MP4 via `ffmpeg`, and downloads the result.
-- **1-Click Studio UI Export**: `GET /api/jobs/{job_id}/revisions/{rev}/colab-notebook` packages any revision's `final.blend` + `cycles_render_entry.py` into a self-contained downloadable `.ipynb`.
+- **1-Click Studio UI Local MP4 & Official Colab CLI / Notebook Workflow**:
+  - `POST /api/jobs/{job_id}/revisions/{rev}/render-video`: 1-click local H.264 MP4 synthesis from any preview revision directly in Studio UI.
+  - **Official `google-colab-cli` Direct T4 GPU Execution (`ads_video_agent/colab_cli_runner.py`)**: Installed via `uv tool install google-colab-cli` (`colab new --gpu T4`, `colab upload`, `colab exec --timeout 0`, `colab download`, `colab stop`). Exposed via `GET /api/colab/status` and `POST /api/jobs/{job_id}/revisions/{rev}/render-colab-cli` for zero-manual-upload Free Tier T4 Cycles rendering once signed in (`colab sessions`).
+  - `+ New Job` `colab_cycles` mode & **Push to Colab Free Tier (T4 GPU)** modal (`GET /api/jobs/{job_id}/revisions/{rev}/colab-notebook?width=&height=&fps=&samples=&upgrade_glass=&save_to_drive=`): also supports manual `.ipynb` export + `POST /api/jobs/{job_id}/revisions/{rev}/upload-cycles-video` back-import.

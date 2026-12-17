@@ -11,6 +11,7 @@ OpenAI gpt-4o-mini, DeepSeek) with automatic graceful fallback to deterministic 
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
 import re
@@ -30,6 +31,9 @@ load_dotenv(override=False)
 logger = logging.getLogger(__name__)
 
 DEFAULT_EXTRACTOR_TIMEOUT_SEC = 45
+DEFAULT_LOCAL_EXTRACTOR_TIMEOUT_SEC = 600
+DEFAULT_UNSLOTH_EXTRACTOR_TIMEOUT_SEC = 600
+MAX_EXTRACTOR_TIMEOUT_SEC = 3600
 
 _PROVIDER_DEFAULT_BASE_URLS: dict[str, str] = {
     "unsloth": "http://127.0.0.1:8888/v1",
@@ -88,7 +92,13 @@ def _is_local_url(url: str | None) -> bool:
     if not url:
         return False
     host = (urlparse(url).hostname or "").lower()
-    return host in ("localhost", "127.0.0.1", "0.0.0.0", "::1")
+    if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+        return ip.is_private or ip.is_loopback or ip.is_link_local
+    except ValueError:
+        return False
 
 
 def resolve_extractor_config(
@@ -102,7 +112,7 @@ def resolve_extractor_config(
     raw_provider = (
         provider if provider is not None else os.getenv("EXTRACTOR_PROVIDER", "gemini")
     ).strip().lower().replace("-", "_")
-    if raw_provider in ("", "google"):
+    if raw_provider in ("", "google", "gemini"):
         resolved_provider = "gemini"
     elif raw_provider in ("unsloth", "unsloth_studio", "qwen_local"):
         resolved_provider = "unsloth"
@@ -145,11 +155,27 @@ def resolve_extractor_config(
     else:
         resolved_key = unsloth_token or (os.getenv("OPENAI_API_KEY") or "").strip() or "EMPTY"
 
+    if resolved_provider == "unsloth":
+        default_timeout = DEFAULT_UNSLOTH_EXTRACTOR_TIMEOUT_SEC
+    elif resolved_provider == "openai_compatible" or _is_local_url(resolved_base):
+        default_timeout = DEFAULT_LOCAL_EXTRACTOR_TIMEOUT_SEC
+    else:
+        default_timeout = DEFAULT_EXTRACTOR_TIMEOUT_SEC
+    raw_timeout = os.getenv("EXTRACTOR_TIMEOUT_SEC", "").strip()
+    if raw_timeout:
+        try:
+            timeout_sec = max(15, min(int(raw_timeout), MAX_EXTRACTOR_TIMEOUT_SEC))
+        except ValueError:
+            timeout_sec = default_timeout
+    else:
+        timeout_sec = default_timeout
+
     return ExtractorConfig(
         provider=resolved_provider,
         model=resolved_model,
         base_url=resolved_base,
         api_key=resolved_key,
+        timeout_sec=timeout_sec,
     )
 
 
@@ -359,7 +385,8 @@ def _call_openai_compatible_extractor(prompt: str, cfg: ExtractorConfig) -> Brie
         headers["Authorization"] = f"Bearer {cfg.api_key}"
 
     endpoint = f"{cfg.base_url.rstrip('/')}/chat/completions"
-    with httpx.Client(timeout=float(cfg.timeout_sec)) as client:
+    http_timeout = httpx.Timeout(connect=30.0, read=float(cfg.timeout_sec), write=60.0, pool=30.0)
+    with httpx.Client(timeout=http_timeout) as client:
         resp = client.post(endpoint, headers=headers, json=payload)
         if resp.status_code in (400, 422) and "response_format" in resp.text.lower():
             resp = client.post(

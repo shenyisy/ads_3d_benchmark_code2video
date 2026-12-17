@@ -276,6 +276,7 @@ class CriticIssue(BaseModel):
         "geometry",
         "downstream_readiness",
     ]
+    defect_class: Literal["structural_code", "visual_prior_only"] = "structural_code"
     frame_refs: list[str] = Field(default_factory=list)
     description: str
     actionable_fix: str
@@ -311,7 +312,16 @@ class CriticReport(BaseModel):
         "render_final",
         "revise_and_repreview",
         "max_rounds_reached",
+        "handoff_downstream_early_stop",
     ]
+    early_stop_triggered: bool = False
+    early_stop_reason: str | None = None
+    recommended_downstream_handoff: Literal[
+        "none", "cycles_gpu", "generative_i2v", "cycles_and_i2v"
+    ] = "none"
+    score_delta_from_prev: float | None = None
+    structural_issue_count: int = 0
+    visual_prior_issue_count: int = 0
     evidence: CriterionEvidence
     scores: CriticScores
     overall_score: float = Field(ge=1.0, le=5.0)
@@ -329,7 +339,12 @@ class CriticReport(BaseModel):
             f"# Commercial Vision Critic Scorecard — `{self.job_id}` / `{self.revision}`",
             "",
             f"- **Verdict**: `{verdict}` (Round {self.critic_round}/{self.max_rounds}, Overall **{self.overall_score:.2f} / 5.00**, Threshold >= {self.pass_threshold:.2f}, Min Criterion >= {self.min_criterion_floor}, Zero Critical)",
-            f"- **Next Action**: `{self.next_action}`",
+            f"- **Next Action**: `{self.next_action}`"
+            + (
+                f" | **Early-Stop Handoff**: `{self.recommended_downstream_handoff}` ({self.early_stop_reason})"
+                if self.early_stop_triggered
+                else ""
+            ),
             f"- **Rubric**: `{self.rubric_version}` | **Critic Model**: `{self.model_used}` | **Reference Images**: {refs_text}",
             "",
             "## Rubric Breakdown",
@@ -350,13 +365,13 @@ class CriticReport(BaseModel):
                     "",
                     "## Prioritized Issues",
                     "",
-                    "| Severity | Category | Frames | Description | Actionable Fix |",
-                    "| --- | --- | --- | --- | --- |",
+                    "| Severity | Category | Defect Class | Frames | Description | Actionable Fix |",
+                    "| --- | --- | --- | --- | --- | --- |",
                 ]
             )
             for issue in self.issues:
                 frames = ", ".join(issue.frame_refs) if issue.frame_refs else "all"
                 lines.append(
-                    f"| `{issue.severity}` | `{issue.category}` | {frames} | {issue.description} | {issue.actionable_fix} |"
+                    f"| `{issue.severity}` | `{issue.category}` | `{issue.defect_class}` | {frames} | {issue.description} | {issue.actionable_fix} |"
                 )
         return "\n".join(lines) + "\n"

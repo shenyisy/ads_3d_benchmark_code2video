@@ -21,8 +21,10 @@ from google.genai import types
 
 from ads_video_agent import (
     blender_tools,
+    code_governance,
     critic_tools,
     job_store,
+    metrics_config,
     plan_tools,
     reference_tools,
     root_agent,
@@ -285,6 +287,19 @@ class RealBlenderTelemetryAndInspectorTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"Blender failed:\n{proc.stdout}\n{proc.stderr}")
         return json.loads((out_dir / "telemetry.json").read_text(encoding="utf-8"))
 
+    def test_metrics_config_loaded_and_valid(self) -> None:
+        cfg = metrics_config.load_metrics_config()
+        self.assertEqual(cfg["schema_version"], "llm-code2video-metrics-v1.0")
+        gates = cfg["core_metrics_gates"]
+        for prefix in [f"M{i:02d}_" for i in range(1, 19)]:
+            self.assertTrue(
+                any(k.startswith(prefix) for k in gates),
+                f"Missing metric gate with prefix {prefix} in code2video_optimization_metrics.json",
+            )
+        self.assertEqual(gates["M03_pbr_material_ratio_min"], 0.85)
+        self.assertEqual(gates["M11_bvh_mesh_penetrations_max"], 0)
+        self.assertEqual(cfg["implementation_roadmap"]["phase_1"]["status"], "implemented")
+
     def test_good_commercial_scene_readiness(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             telemetry = self._run_telemetry_only(GOOD_COMMERCIAL_SCENE_PY, Path(tmp))
@@ -293,11 +308,361 @@ class RealBlenderTelemetryAndInspectorTests(unittest.TestCase):
         self.assertTrue(telemetry["scene_hygiene"])
         self.assertTrue(telemetry["motion_detected"])
         self.assertEqual(telemetry["default_named_objects"], [])
+        self.assertEqual(telemetry["bvh_penetration_count"], 0)
+        self.assertTrue(telemetry["collision_safety_sanity"])
+        self.assertLessEqual(telemetry["contact_vertical_gap_mm"], 0.5)
+        self.assertLessEqual(telemetry["contact_tangential_slip_mm"], 0.1)
+        self.assertTrue(telemetry["contact_placement_sanity"])
+        self.assertLessEqual(telemetry["camera_trajectory_error_pct"], 2.0)
+        self.assertLessEqual(telemetry["camera_heading_error_deg"], 1.5)
+        self.assertTrue(telemetry["camera_trajectory_sanity"])
+        self.assertEqual(telemetry["event_timing_error_frames"], 0)
+        self.assertTrue(telemetry["timing_alignment_sanity"])
         readiness = telemetry["downstream_readiness"]
         self.assertTrue(readiness["cycles_ready"])
         self.assertIsNone(readiness["i2v_ready"])
         self.assertTrue(readiness["overall_ready"])
         self.assertEqual(readiness["readiness_score"], 1.0)
+
+    def test_phase1_detects_bvh_penetration_and_floating_contact(self) -> None:
+        colliding_floating_scene = """import bpy
+
+def build_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.frame_start = 1
+    scene.frame_end = 24
+    scene.render.fps = 24
+
+    mat = bpy.data.materials.new("Mat_Metal")
+    bsdf = mat.node_tree.nodes["Principled BSDF"]
+    bsdf.inputs["Metallic"].default_value = 0.9
+
+    # Floating 12mm above Studio_Floor (z=0.0)
+    bpy.ops.mesh.primitive_cube_add(size=0.10, location=(0.0, 0.0, 0.062))
+    body = bpy.context.active_object
+    body.name = "Hero_Body"
+    body.data.materials.append(mat)
+
+    # Interpenetrates Hero_Body by 15mm vertically
+    bpy.ops.mesh.primitive_cube_add(size=0.06, location=(0.0, 0.0, 0.127))
+    cap = bpy.context.active_object
+    cap.name = "Hero_Cap"
+    cap.data.materials.append(mat)
+    cap.keyframe_insert("location", frame=1)
+    cap.location.z = 0.16
+    cap.keyframe_insert("location", frame=24)
+
+    bpy.ops.mesh.primitive_plane_add(size=2.0, location=(0.0, 0.0, 0.0))
+    floor = bpy.context.active_object
+    floor.name = "Studio_Floor"
+
+    target = bpy.data.objects.new("Product_Target", None)
+    bpy.context.collection.objects.link(target)
+    target.location = (0.0, 0.0, 0.08)
+
+    cam_data = bpy.data.cameras.new("Hero_Cam")
+    cam = bpy.data.objects.new("Hero_Cam", cam_data)
+    bpy.context.collection.objects.link(cam)
+    cam.location = (0.4, -0.5, 0.25)
+    tr = cam.constraints.new(type="TRACK_TO")
+    tr.target = target
+    tr.track_axis = "TRACK_NEGATIVE_Z"
+    tr.up_axis = "UP_Y"
+    scene.camera = cam
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            telemetry = self._run_telemetry_only(colliding_floating_scene, Path(tmp))
+        self.assertGreaterEqual(telemetry["bvh_penetration_count"], 1)
+        self.assertGreaterEqual(telemetry["max_penetration_depth_mm"], 5.0)
+        self.assertFalse(telemetry["collision_safety_sanity"])
+        self.assertGreaterEqual(telemetry["contact_vertical_gap_mm"], 10.0)
+        self.assertFalse(telemetry["contact_placement_sanity"])
+        self.assertFalse(telemetry["downstream_readiness"]["cycles_ready"])
+
+    def test_phase1_ignores_flush_contact_and_fluid_immersion(self) -> None:
+        flush_and_fluid_scene = """import bpy
+
+def build_scene():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    scene.frame_start = 1
+    scene.frame_end = 24
+    scene.render.fps = 24
+
+    mat = bpy.data.materials.new("Glass_PBR")
+    # Body rests flush on Studio_Floor at z=0.0..0.10
+    bpy.ops.mesh.primitive_cube_add(size=0.10, location=(0.0, 0.0, 0.05))
+    body = bpy.context.active_object
+    body.name = "Bottle_Body"
+    body.data.materials.append(mat)
+
+    # Collar sits flush at z=0.10..0.12 (coplanar seam, 0mm penetration)
+    bpy.ops.mesh.primitive_cylinder_add(radius=0.02, depth=0.02, location=(0.0, 0.0, 0.11))
+    collar = bpy.context.active_object
+    collar.name = "Bottle_Collar"
+    collar.data.materials.append(mat)
+
+    # Fluid liquid core inside bottle + dip tube immersed in liquid
+    bpy.ops.mesh.primitive_cube_add(size=0.06, location=(0.0, 0.0, 0.045))
+    liquid = bpy.context.active_object
+    liquid.name = "Perfume_Amber_Liquid"
+    liquid.data.materials.append(mat)
+
+    bpy.ops.mesh.primitive_cylinder_add(radius=0.003, depth=0.07, location=(0.0, 0.0, 0.055))
+    tube = bpy.context.active_object
+    tube.name = "Perfume_Dip_Tube"
+    tube.data.materials.append(mat)
+
+    bpy.ops.mesh.primitive_plane_add(size=2.0, location=(0.0, 0.0, 0.0))
+    floor = bpy.context.active_object
+    floor.name = "Studio_Floor"
+
+    target = bpy.data.objects.new("Product_Target", None)
+    bpy.context.collection.objects.link(target)
+    target.location = (0.0, 0.0, 0.06)
+
+    cam_data = bpy.data.cameras.new("Hero_Cam")
+    cam = bpy.data.objects.new("Hero_Cam", cam_data)
+    bpy.context.collection.objects.link(cam)
+    cam.location = (0.4, -0.5, 0.22)
+    cam.keyframe_insert("location", frame=1)
+    cam.location = (-0.35, -0.5, 0.24)
+    cam.keyframe_insert("location", frame=24)
+    tr = cam.constraints.new(type="TRACK_TO")
+    tr.target = target
+    tr.track_axis = "TRACK_NEGATIVE_Z"
+    tr.up_axis = "UP_Y"
+    scene.camera = cam
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            telemetry = self._run_telemetry_only(flush_and_fluid_scene, Path(tmp))
+        self.assertEqual(telemetry["bvh_penetration_count"], 0)
+        self.assertTrue(telemetry["collision_safety_sanity"])
+        m11 = telemetry["phase1_metrics"]["M11_collision"]
+        self.assertTrue(
+            any("Perfume_Amber_Liquid" in pair for pair in m11["fluid_immersion_pairs"]),
+            f"Expected fluid immersion pair, got {m11['fluid_immersion_pairs']}",
+        )
+
+    def test_phase1_timing_alignment_against_plan_json(self) -> None:
+        plan_payload = {
+            "total_frames": 48,
+            "scenes": [
+                {"id": "shot_1", "start_frame": 1, "end_frame": 24},
+                {"id": "shot_2", "start_frame": 25, "end_frame": 48},
+            ],
+        }
+        # Misaligned: GOOD_COMMERCIAL_SCENE_PY only has keyframes at [1, 48], missing transition at 24/25
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "plan.json").write_text(json.dumps(plan_payload), encoding="utf-8")
+            telemetry_bad = self._run_telemetry_only(GOOD_COMMERCIAL_SCENE_PY, tmp_path)
+        self.assertGreater(telemetry_bad["event_timing_error_frames"], 2)
+        self.assertFalse(telemetry_bad["timing_alignment_sanity"])
+
+        # Aligned: insert keyframe at frame 24 on cap
+        aligned_script = GOOD_COMMERCIAL_SCENE_PY.replace(
+            'cap.keyframe_insert(data_path="location", frame=1)',
+            'cap.keyframe_insert(data_path="location", frame=1)\n    cap.keyframe_insert(data_path="location", frame=24)',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            (tmp_path / "plan.json").write_text(json.dumps(plan_payload), encoding="utf-8")
+            telemetry_ok = self._run_telemetry_only(aligned_script, tmp_path)
+        self.assertLessEqual(telemetry_ok["event_timing_error_frames"], 2)
+        self.assertEqual(telemetry_ok["cut_timing_error_frames"], 0)
+        self.assertTrue(telemetry_ok["timing_alignment_sanity"])
+
+    def test_phase1_camera_trajectory_jitter_detected(self) -> None:
+        jitter_cam_script = GOOD_COMMERCIAL_SCENE_PY.replace(
+            '    cam_obj.keyframe_insert(data_path="location", frame=1)\n'
+            '    cam_obj.location = (-0.42, -0.68, 0.30)\n'
+            '    cam_obj.keyframe_insert(data_path="location", frame=48)',
+            '    cam_obj.keyframe_insert(data_path="location", frame=1)\n'
+            '    for f_i in range(2, 48):\n'
+            '        cam_obj.location = (0.50 if f_i % 2 == 0 else -0.50, -0.68, 0.26)\n'
+            '        cam_obj.keyframe_insert(data_path="location", frame=f_i)\n'
+            '    cam_obj.location = (-0.42, -0.68, 0.30)\n'
+            '    cam_obj.keyframe_insert(data_path="location", frame=48)',
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            telemetry = self._run_telemetry_only(jitter_cam_script, Path(tmp))
+        self.assertGreater(telemetry["camera_trajectory_error_pct"], 2.0)
+        self.assertFalse(telemetry["camera_trajectory_sanity"])
+
+    def test_phase2_m14_ast_parameterization_and_m16_tuning_step(self) -> None:
+        param_script = """SCENE_PARAMS = {
+    "bottle_height_m": 0.16,
+    "cap_lift_z": 0.20,
+    "key_energy": 100.0,
+    "roughness": 0.08,
+    "lens_mm": 42.0,
+}
+
+def build_scene():
+    h = SCENE_PARAMS["bottle_height_m"]
+    z = SCENE_PARAMS["cap_lift_z"]
+    return h + z
+"""
+        magic_script = """def build_scene():
+    foo(0.16, 0.24, 0.38, 12.5, 45.2, 88.3, 0.77, 0.91)
+    bar(3.14, 2.71, 9.81, 0.42, 0.13, 0.66)
+"""
+        m14_good = code_governance.analyze_parameterization(param_script)
+        self.assertTrue(m14_good["has_scene_params"])
+        self.assertGreaterEqual(m14_good["scene_params_count"], 5)
+        self.assertGreaterEqual(m14_good["named_numeric_param_ratio"], 0.70)
+        self.assertTrue(m14_good["passed"])
+
+        m14_bad = code_governance.analyze_parameterization(magic_script)
+        self.assertFalse(m14_bad["has_scene_params"])
+        self.assertLess(m14_bad["named_numeric_param_ratio"], 0.70)
+        self.assertFalse(m14_bad["passed"])
+
+        # M16 fine-grained 15% tuning step vs coarse 100% jump
+        fine_script = param_script.replace("100.0", "115.0").replace("0.20", "0.23")
+        m16_fine = code_governance.analyze_refinement_step(param_script, fine_script)
+        self.assertEqual(m16_fine["changed_param_count"], 2)
+        self.assertAlmostEqual(m16_fine["median_step_size_pct"], 15.0, places=1)
+        self.assertTrue(m16_fine["in_target_step_range"])
+        self.assertFalse(m16_fine["coarse_jump_detected"])
+        self.assertTrue(m16_fine["diff_locality_ok"])
+
+        coarse_script = param_script.replace("100.0", "200.0").replace("0.20", "0.40")
+        m16_coarse = code_governance.analyze_refinement_step(param_script, coarse_script)
+        self.assertAlmostEqual(m16_coarse["median_step_size_pct"], 100.0, places=1)
+        self.assertFalse(m16_coarse["in_target_step_range"])
+        self.assertTrue(m16_coarse["coarse_jump_detected"])
+
+    def test_phase2_m15_patch_regression_auto_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_root = Path(tmp) / "jobs"
+            with patch.object(job_store, "DEFAULT_JOBS_DIR", jobs_root):
+                # 1. Baseline rev_001 passes all L1/L2/Phase 1 gates in preview mode
+                r1 = asyncio.run(
+                    blender_tools.run_blender_script(
+                        script=GOOD_COMMERCIAL_SCENE_PY,
+                        mode="preview",
+                        revision_note="Clean baseline",
+                    )
+                )
+                self.assertEqual(r1["status"], "success", r1)
+                job_id = r1["job_id"]
+                self.assertEqual(r1["revision"], "rev_001")
+                self.assertIn("code_governance", r1)
+                self.assertIn("M14_parameterization", r1["code_governance"])
+
+                # 2. Patch rev_002 introduces 15mm floating + cap penetration regression
+                r2 = asyncio.run(
+                    blender_tools.patch_job_script(
+                        job_id=job_id,
+                        edits=[
+                            {
+                                "target": "bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.06))",
+                                "replacement": "bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.075))",
+                            }
+                        ],
+                        mode="preview",
+                        revision_note="Regressing float edit",
+                    )
+                )
+                self.assertEqual(r2["status"], "rolled_back_regression", r2)
+                self.assertEqual(r2["revision"], "rev_002")
+                self.assertEqual(r2["rolled_back_to"], "rev_001")
+                self.assertTrue(
+                    any("contact_placement_sanity" in c for c in r2["regressed_checks"]),
+                    f"Expected contact_placement_sanity regression, got {r2['regressed_checks']}",
+                )
+                # Active baseline pointer must have rolled back to rev_001
+                active = job_store.read_active_revision(job_id=job_id, jobs_root=jobs_root)
+                self.assertEqual(active["revision"], "rev_001")
+
+                # 3. Clean subsequent patch starts from rev_001 (not rolled-back rev_002) and succeeds
+                r3 = asyncio.run(
+                    blender_tools.patch_job_script(
+                        job_id=job_id,
+                        edits=[
+                            {
+                                "target": "key_data.energy = 80.0",
+                                "replacement": "key_data.energy = 92.0",
+                            }
+                        ],
+                        mode="preview",
+                        revision_note="Fine 15% key light bump",
+                    )
+                )
+                self.assertEqual(r3["status"], "success", r3)
+                self.assertEqual(r3["revision"], "rev_003")
+                self.assertFalse(r3["regression_report"]["regression_detected"])
+                active_after = job_store.read_active_revision(job_id=job_id, jobs_root=jobs_root)
+                self.assertEqual(active_after["revision"], "rev_003")
+
+    def test_phase2_m17_early_stop_visual_prior_and_plateau(self) -> None:
+        l2_ok = {"cycles_ready": True, "i2v_ready": True, "overall_ready": True}
+
+        # (a) L2 passed + only visual_prior_only defects remaining -> early stop to cycles_gpu
+        vp_issues = [
+            CriticIssue(
+                severity="major",
+                category="lighting",
+                defect_class="visual_prior_only",
+                frame_refs=["frame_0001.png"],
+                description="Subtle multi-bounce glass caustics limited by Eevee preview.",
+                actionable_fix="Delegate to offline Cycles GPU path tracing.",
+            )
+        ]
+        res_vp = code_governance.evaluate_early_stop_policy(
+            evaluation_issues=vp_issues,
+            overall_score=3.8,
+            passed=False,
+            critic_round=1,
+            max_rounds=3,
+            previous_scores=[],
+            downstream_readiness=l2_ok,
+        )
+        self.assertEqual(res_vp["next_action"], "handoff_downstream_early_stop")
+        self.assertTrue(res_vp["early_stop_triggered"])
+        self.assertEqual(res_vp["recommended_downstream_handoff"], "cycles_gpu")
+        self.assertEqual(res_vp["visual_prior_issue_count"], 1)
+        self.assertEqual(res_vp["structural_issue_count"], 0)
+
+        # (b) L2 passed + 2 consecutive rounds with delta < 0.25 -> plateau early stop
+        struct_issues = [
+            CriticIssue(
+                severity="major",
+                category="materials",
+                defect_class="structural_code",
+                frame_refs=["frame_0001.png"],
+                description="Minor brushed metal specularity tuning.",
+                actionable_fix="Adjust setup_materials roughness.",
+            )
+        ]
+        res_plateau = code_governance.evaluate_early_stop_policy(
+            evaluation_issues=struct_issues,
+            overall_score=3.8,
+            passed=False,
+            critic_round=3,
+            max_rounds=4,
+            previous_scores=[3.6, 3.7],
+            downstream_readiness=l2_ok,
+        )
+        self.assertEqual(res_plateau["next_action"], "handoff_downstream_early_stop")
+        self.assertTrue(res_plateau["early_stop_triggered"])
+        self.assertIn("plateaued", (res_plateau["early_stop_reason"] or "").lower())
+
+        # (c) Structural blocking issue on round 1 -> keep refining
+        res_keep = code_governance.evaluate_early_stop_policy(
+            evaluation_issues=struct_issues,
+            overall_score=3.4,
+            passed=False,
+            critic_round=1,
+            max_rounds=3,
+            previous_scores=[],
+            downstream_readiness=l2_ok,
+        )
+        self.assertEqual(res_keep["next_action"], "revise_and_repreview")
+        self.assertFalse(res_keep["early_stop_triggered"])
 
     def test_bad_scene_fails_readiness_checks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -457,11 +822,17 @@ class CriticPassGateAndLiveTests(unittest.TestCase):
             cfg_gem = critic_tools.resolve_critic_config()
             self.assertEqual(cfg_gem.provider, "gemini")
             self.assertEqual(cfg_gem.model, "gemini-4-hydrogen")
+            self.assertEqual(cfg_gem.timeout_sec, 180)
+            self.assertIsNone(cfg_gem.image_max_dim)
+            self.assertIsNone(cfg_gem.reasoning_effort)
 
             cfg_oai = critic_tools.resolve_critic_config(provider="openai", api_key="sk-test")
             self.assertEqual(cfg_oai.provider, "openai")
             self.assertEqual(cfg_oai.model, "gpt-4o")
             self.assertEqual(cfg_oai.base_url, "https://api.openai.com/v1")
+            self.assertEqual(cfg_oai.timeout_sec, 180)
+            self.assertIsNone(cfg_oai.image_max_dim)
+            self.assertIsNone(cfg_oai.reasoning_effort)
 
             os.environ["UNSLOTH_STUDIO_AUTH_TOKEN"] = "sk-unsloth-testtoken"
             cfg_unsloth = critic_tools.resolve_critic_config(provider="unsloth", api_mode="responses")
@@ -470,13 +841,37 @@ class CriticPassGateAndLiveTests(unittest.TestCase):
             self.assertEqual(cfg_unsloth.model, "default")
             self.assertEqual(cfg_unsloth.api_key, "sk-unsloth-testtoken")
             self.assertEqual(cfg_unsloth.api_mode, "responses")
+            self.assertEqual(cfg_unsloth.timeout_sec, 600)
+            self.assertEqual(cfg_unsloth.image_max_dim, 768)
+            self.assertEqual(cfg_unsloth.reasoning_effort, "low")
 
             cfg_ds_local = critic_tools.resolve_critic_config(
-                provider="deepseek", base_url="http://127.0.0.1:8888/v1", model="deepseek-vl2"
+                provider="deepseek", base_url="http://192.168.1.111:8888/v1", model="deepseek-vl2"
             )
             self.assertEqual(cfg_ds_local.provider, "deepseek")
             self.assertEqual(cfg_ds_local.api_key, "sk-unsloth-testtoken")
             self.assertEqual(cfg_ds_local.model, "deepseek-vl2")
+            self.assertEqual(cfg_ds_local.timeout_sec, 600)
+            self.assertEqual(cfg_ds_local.image_max_dim, 768)
+            self.assertIsNone(cfg_ds_local.reasoning_effort)
+
+            os.environ["CRITIC_IMAGE_MAX_DIM"] = "0"
+            os.environ["CRITIC_REASONING_EFFORT"] = "none"
+            cfg_unsloth_ovr = critic_tools.resolve_critic_config(provider="unsloth", api_mode="responses")
+            self.assertIsNone(cfg_unsloth_ovr.image_max_dim)
+            self.assertEqual(cfg_unsloth_ovr.reasoning_effort, "none")
+
+            os.environ["CRITIC_IMAGE_MAX_DIM"] = "512"
+            os.environ["CRITIC_REASONING_EFFORT"] = "auto"
+            cfg_unsloth_ovr2 = critic_tools.resolve_critic_config(provider="unsloth", api_mode="responses")
+            self.assertEqual(cfg_unsloth_ovr2.image_max_dim, 512)
+            self.assertIsNone(cfg_unsloth_ovr2.reasoning_effort)
+
+            from ads_video_agent import spec_extractor
+
+            self.assertEqual(spec_extractor.resolve_extractor_config(provider="unsloth").timeout_sec, 600)
+            self.assertEqual(spec_extractor.resolve_extractor_config(provider="gemini").timeout_sec, 45)
+            self.assertEqual(spec_extractor.resolve_extractor_config(provider="openai_compatible").timeout_sec, 600)
 
         sample_json = json.dumps(
             {
@@ -552,6 +947,7 @@ class CriticPassGateAndLiveTests(unittest.TestCase):
                     os.environ,
                     {
                         "CRITIC_PROVIDER": "qwen_local",
+                        "CRITIC_API_MODE": "chat_completions",
                         "CRITIC_BASE_URL": "http://127.0.0.1:8000/v1",
                         "CRITIC_MODEL": "Qwen2.5-VL-7B-Instruct",
                         "CRITIC_API_KEY": "EMPTY",
@@ -675,6 +1071,7 @@ class CriticPassGateAndLiveTests(unittest.TestCase):
         self.assertEqual(hdrs0.get("Authorization"), "Bearer sk-unsloth-local-secret")
         self.assertIn("instructions", body0)
         self.assertIn("text", body0)
+        self.assertEqual(body0.get("reasoning"), {"effort": "low"})
         self.assertNotIn("text", captured_calls[1][2])
         content_blocks = body0["input"][0]["content"]
         self.assertTrue(any(b.get("type") == "input_text" for b in content_blocks))
@@ -684,6 +1081,83 @@ class CriticPassGateAndLiveTests(unittest.TestCase):
                 for b in content_blocks
             )
         )
+
+    def test_local_critic_image_compression_and_reasoning_fallback(self) -> None:
+        import httpx
+
+        # 1. Tiny PNG should remain untouched (no upscaling)
+        tiny_png = _make_valid_png_bytes(width=64, height=64, gradient=True)
+        out_tiny, mime_tiny = critic_tools._prepare_critic_image(tiny_png, "image/png", max_dim=768, jpeg_quality=80)
+        self.assertEqual(mime_tiny, "image/png")
+        self.assertEqual(out_tiny, tiny_png)
+
+        # 2. Large 1280x720 preview PNG should compress to JPEG well under 150 KB
+        sample_720p = (
+            PROJECT_ROOT
+            / "jobs"
+            / "generated"
+            / "20261216_083619_434b"
+            / "revisions"
+            / "rev_004"
+            / "preview"
+            / "frame_0001.png"
+        )
+        large_png = sample_720p.read_bytes() if sample_720p.is_file() else _make_valid_png_bytes(width=1280, height=720, gradient=True)
+        out_jpg, mime_jpg = critic_tools._prepare_critic_image(large_png, "image/png", max_dim=768, jpeg_quality=80)
+        self.assertEqual(mime_jpg, "image/jpeg")
+        self.assertLess(len(out_jpg), 150_000)
+        self.assertLess(len(out_jpg), len(large_png))
+
+        # 3. Mocked Responses API rejecting `reasoning` should strip it and succeed on retry
+        sample_json = json.dumps(
+            {
+                "evidence": {
+                    "reference_and_design_fidelity": "Matches reference",
+                    "framing_and_composition": "Centered",
+                    "lighting_and_materials": "Clean studio reflections",
+                    "motion_and_temporal_coherence": "Smooth orbit",
+                    "geometry_and_downstream_readiness": "Clean scale & PBR",
+                },
+                "scores": {
+                    "reference_and_design_fidelity": 4,
+                    "framing_and_composition": 4,
+                    "lighting_and_materials": 4,
+                    "motion_and_temporal_coherence": 4,
+                    "geometry_and_downstream_readiness": 4,
+                },
+                "overall_score": 4.0,
+                "summary": "Passed after stripping unsupported reasoning field.",
+                "issues": [],
+            }
+        )
+        seen_payloads: list[dict] = []
+
+        def fake_post(self_client, url, headers=None, json=None):  # noqa: A002
+            seen_payloads.append(dict(json or {}))
+            if "reasoning" in (json or {}):
+                return httpx.Response(400, text='{"error": "Unknown field reasoning"}')
+            return httpx.Response(200, json={"output_text": sample_json})
+
+        cfg = critic_tools.CriticConfig(
+            provider="unsloth",
+            model="default",
+            base_url="http://127.0.0.1:8888/v1",
+            api_key="EMPTY",
+            api_mode="responses",
+            timeout_sec=600,
+            image_max_dim=768,
+            reasoning_effort="low",
+        )
+        with patch.object(httpx.Client, "post", new=fake_post):
+            ev, model_used = critic_tools._call_openai_responses_critic(
+                [{"type": "text", "text": "Evaluate"}, {"type": "image", "data": tiny_png, "mime_type": "image/png"}],
+                cfg,
+            )
+        self.assertEqual(model_used, "unsloth:default")
+        self.assertAlmostEqual(ev.overall_score, 4.0, places=2)
+        self.assertEqual(len(seen_payloads), 2)
+        self.assertEqual(seen_payloads[0].get("reasoning"), {"effort": "low"})
+        self.assertNotIn("reasoning", seen_payloads[1])
 
     def test_evaluate_preview_with_critic_live_with_reference(self) -> None:
         _require_live_api_key()
@@ -889,9 +1363,113 @@ class BenchmarkHarnessTests(unittest.TestCase):
             self.assertTrue(res.exec_success)
             self.assertTrue(res.cycles_ready)
             self.assertTrue(res.i2v_ready)
+            self.assertTrue(res.critic_evaluated)
             self.assertEqual(res.critic_rounds, 2)
             self.assertAlmostEqual(res.score_delta, 1.0, places=2)
             self.assertEqual(res.diff_changed_lines, 2)
+
+    def test_mandatory_critic_blocks_final_render_and_benchmark_pass(self) -> None:
+        from ads_video_agent import commercial_spec
+
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs_root = Path(tmp) / "jobs"
+            with patch.object(job_store, "DEFAULT_JOBS_DIR", jobs_root):
+                rev1 = job_store.create_or_next_revision(
+                    script=GOOD_COMMERCIAL_SCENE_PY,
+                    mode="preview",
+                    jobs_root=jobs_root,
+                )
+                job_id = rev1.job_id
+                job_store.update_revision_status(rev1, "success")
+                (rev1.rev_dir / "final.blend").write_bytes(b"BLENDER")
+                (rev1.rev_dir / "telemetry.json").write_text(
+                    json.dumps(
+                        {
+                            "resolution": [1280, 720],
+                            "fps": 24,
+                            "frame_range": [1, 240],
+                            "min_camera_view_ratio": 1.0,
+                            "motion_detected": True,
+                            "pbr_material_ratio": 1.0,
+                            "total_vertex_count": 1200,
+                            "light_count": 4,
+                            "max_dimension_m": 0.16,
+                            "scale_sanity": True,
+                            "preview_frame_stats": [
+                                {"frame": 1, "mean": 0.2, "highlight_clip_ratio": 0.01, "crushed_black_ratio": 0.2}
+                            ],
+                            "downstream_readiness": {
+                                "cycles_ready": True,
+                                "i2v_ready": True,
+                                "overall_ready": True,
+                                "readiness_score": 1.0,
+                            },
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+                # 1. render_final_revision MUST block when Critic has not run
+                blocked_missing = asyncio.run(
+                    blender_tools.render_final_revision(job_id=job_id, revision="rev_001")
+                )
+                self.assertEqual(blocked_missing["status"], "critic_required")
+
+                # 2. Benchmark evaluator MUST NOT mark case 'passed' without Critic
+                _, case = load_benchmark_cases(PROJECT_ROOT / "benchmarks" / "cases", "case_01_perfume_bottle_procedural")[0]
+                bench_res = evaluate_case_artifacts(case, job_id, elapsed_seconds=5.0, jobs_root=jobs_root)
+                self.assertEqual(bench_res.status, "completed_below_gate")
+                self.assertFalse(bench_res.critic_evaluated)
+
+                # 3. CommercialAdSpec gate MUST fail when preview exists without Critic
+                spec = commercial_spec.CommercialAdSpec.model_validate(
+                    commercial_spec.get_brand_presets()["luxury_fragrance_dark"]
+                )
+                tel = json.loads((rev1.rev_dir / "telemetry.json").read_text(encoding="utf-8"))
+                sg = commercial_spec.evaluate_spec_gates(spec, tel, critic_report=None)
+                self.assertFalse(sg["passed"])
+                self.assertFalse(sg["checks"]["critic_score_gate"])
+
+                # 4. Failing Critic (revise_and_repreview) MUST still block render_final_revision
+                job_store.save_critic_report(
+                    job_id,
+                    "rev_001",
+                    {
+                        "revision": "rev_001",
+                        "overall_score": 3.2,
+                        "min_score_observed": 3,
+                        "passed": False,
+                        "next_action": "revise_and_repreview",
+                    },
+                    jobs_root=jobs_root,
+                )
+                blocked_fail = asyncio.run(
+                    blender_tools.render_final_revision(job_id=job_id, revision="rev_001")
+                )
+                self.assertEqual(blocked_fail["status"], "critic_gate_blocked")
+
+                # 5. Once Critic passes (next_action='render_final'), render_final_revision unlocks
+                job_store.save_critic_report(
+                    job_id,
+                    "rev_001",
+                    {
+                        "revision": "rev_001",
+                        "overall_score": 4.4,
+                        "min_score_observed": 4,
+                        "passed": True,
+                        "next_action": "render_final",
+                    },
+                    jobs_root=jobs_root,
+                )
+                async def _fake_run_final(**kwargs):
+                    return {"status": "success", "job_id": job_id, "revision": "rev_002", "mode": "final"}
+
+                with patch.object(blender_tools, "run_blender_script", side_effect=_fake_run_final):
+                    unlocked = asyncio.run(
+                        blender_tools.render_final_revision(job_id=job_id, revision="rev_001")
+                    )
+                self.assertEqual(unlocked["status"], "success")
+                self.assertTrue(unlocked["critic_gate_verified"])
 
 
 class CommercialSpecAndGateTests(unittest.TestCase):

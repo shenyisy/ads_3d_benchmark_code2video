@@ -1,0 +1,2178 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LLM 视频生成核心能力与量化指标体系 — Code2Video 优化指南</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --bg-elevated: #ffffff;
+      --bg-subtle: #f1f5f9;
+      --bg-code: #0f172a;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --accent-border: #bfdbfe;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #e11d48;
+      --rose-soft: #fff1f2;
+      --rose-border: #fecdd3;
+      --violet: #7c3aed;
+      --violet-soft: #f5f3ff;
+      --violet-border: #ddd6fe;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06);
+      --radius: 12px;
+      --radius-sm: 8px;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0b1120;
+      --bg-elevated: #111827;
+      --bg-subtle: #1e293b;
+      --bg-code: #020617;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --border: #1e293b;
+      --border-strong: #334155;
+      --accent: #60a5fa;
+      --accent-soft: rgba(59, 130, 246, 0.14);
+      --accent-border: rgba(96, 165, 250, 0.35);
+      --emerald: #34d399;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --emerald-border: rgba(52, 211, 153, 0.35);
+      --amber: #fbbf24;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(251, 191, 36, 0.35);
+      --rose: #fb7185;
+      --rose-soft: rgba(244, 63, 94, 0.14);
+      --rose-border: rgba(251, 113, 133, 0.35);
+      --violet: #a78bfa;
+      --violet-soft: rgba(139, 92, 246, 0.14);
+      --violet-border: rgba(167, 139, 250, 0.35);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+      --shadow-md: 0 6px 24px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+      font-size: 15px;
+    }
+
+    code, pre, .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    /* Sticky Top Navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--text);
+      text-decoration: none;
+    }
+    .brand-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--accent), var(--emerald));
+    }
+    .nav-links {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      text-decoration: none;
+      color: var(--text-secondary);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: 6px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-links a:hover, .nav-links a.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .topbar-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .btn {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elevated);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    .btn-primary:hover {
+      opacity: 0.92;
+      color: #ffffff;
+    }
+
+    /* Layout */
+    .container {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 32px 24px 72px;
+    }
+    section {
+      margin-top: 48px;
+      scroll-margin-top: 76px;
+    }
+    .section-header {
+      margin-bottom: 20px;
+    }
+    .section-kicker {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+    h1 {
+      font-size: clamp(26px, 3.6vw, 38px);
+      line-height: 1.22;
+      margin: 0 0 12px;
+      letter-spacing: -0.02em;
+    }
+    h2 {
+      font-size: 23px;
+      margin: 0 0 8px;
+      letter-spacing: -0.015em;
+    }
+    h3 {
+      font-size: 17px;
+      margin: 0 0 8px;
+    }
+    p.lead {
+      font-size: 16px;
+      color: var(--text-secondary);
+      margin: 0 0 18px;
+      max-width: 920px;
+    }
+    .section-desc {
+      color: var(--text-secondary);
+      margin: 0;
+      max-width: 880px;
+    }
+
+    /* Hero */
+    .hero {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: var(--shadow-md);
+      position: relative;
+      overflow: hidden;
+    }
+    .hero::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 4px;
+      background: linear-gradient(90deg, var(--accent), var(--emerald), var(--violet));
+    }
+    .meta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 22px;
+    }
+    .meta-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      border: 1px solid var(--border);
+      text-decoration: none;
+    }
+    .meta-pill a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .kpi-card {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 16px 18px;
+    }
+    .kpi-value {
+      font-size: 28px;
+      font-weight: 800;
+      line-height: 1.15;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+    .kpi-card.emerald .kpi-value { color: var(--emerald); }
+    .kpi-card.violet .kpi-value { color: var(--violet); }
+    .kpi-card.amber .kpi-value { color: var(--amber); }
+    .kpi-label {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* Scope Contrast */
+    .contrast-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 18px;
+      margin-bottom: 24px;
+    }
+    .panel {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 22px;
+      box-shadow: var(--shadow-sm);
+    }
+    .panel.include {
+      border-top: 3px solid var(--emerald);
+    }
+    .panel.exclude {
+      border-top: 3px solid var(--rose);
+    }
+    .panel ul {
+      margin: 12px 0 0;
+      padding-left: 18px;
+    }
+    .panel li {
+      margin-bottom: 8px;
+      color: var(--text-secondary);
+    }
+    .panel li strong {
+      color: var(--text);
+    }
+
+    /* Pillar Grid */
+    .pillar-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 16px;
+    }
+    .pillar-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      cursor: pointer;
+      transition: transform 0.15s, border-color 0.15s, box-shadow 0.15s;
+      box-shadow: var(--shadow-sm);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .pillar-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--accent);
+      box-shadow: var(--shadow-md);
+    }
+    .pillar-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .pillar-num {
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+    }
+    .pillar-count {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-weight: 600;
+    }
+    .pillar-en {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .pillar-desc {
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      margin: 0;
+    }
+
+    /* Filter Bar */
+    .filter-bar {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      margin-bottom: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+    .filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .filter-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-muted);
+      min-width: 72px;
+    }
+    .chip {
+      border: 1px solid var(--border-strong);
+      background: var(--bg-subtle);
+      color: var(--text-secondary);
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .chip:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .chip.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    .search-input {
+      flex: 1;
+      min-width: 220px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13.5px;
+      outline: none;
+    }
+    .search-input:focus {
+      border-color: var(--accent);
+    }
+    .filter-stats {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin-left: auto;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 26px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+    }
+    th, td {
+      padding: 11px 14px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--bg-subtle);
+      font-weight: 700;
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+    }
+    tbody tr {
+      transition: background 0.12s;
+    }
+    tbody tr.clickable:hover {
+      background: var(--accent-soft);
+      cursor: pointer;
+    }
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    /* Badges */
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .badge-p0 { background: var(--rose-soft); color: var(--rose); border-color: var(--rose-border); }
+    .badge-p1 { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+    .badge-p2 { background: var(--violet-soft); color: var(--violet); border-color: var(--violet-border); }
+    .badge-prog { background: var(--emerald-soft); color: var(--emerald); border-color: var(--emerald-border); }
+    .badge-ast { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+    .badge-vlm { background: var(--violet-soft); color: var(--violet); border-color: var(--violet-border); }
+    .badge-done { background: var(--emerald-soft); color: var(--emerald); border-color: var(--emerald-border); }
+    .badge-upgrade { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+    .badge-new { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+
+    /* Metric Cards */
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(540px, 1fr));
+      gap: 18px;
+    }
+    @media (max-width: 640px) {
+      .metrics-grid { grid-template-columns: 1fr; }
+    }
+    .metric-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+      scroll-margin-top: 84px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .metric-card:target {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .metric-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .metric-id {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 8px;
+      border-radius: 6px;
+      margin-right: 8px;
+    }
+    .metric-title {
+      font-size: 16.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+    .metric-en {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      margin-top: 2px;
+    }
+    .metric-badges {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .metric-block {
+      background: var(--bg-subtle);
+      border-radius: var(--radius-sm);
+      padding: 10px 13px;
+      font-size: 13.5px;
+    }
+    .metric-block-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+    }
+    .metric-block p {
+      margin: 0;
+      color: var(--text-secondary);
+    }
+    .metric-block strong { color: var(--text); }
+    .metric-formula {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12.5px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      border-radius: 6px;
+      margin-top: 6px;
+      display: block;
+      color: var(--text);
+      overflow-x: auto;
+    }
+    .metric-foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--border);
+      font-size: 12.5px;
+      color: var(--text-secondary);
+    }
+
+    /* Charts */
+    .chart-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(480px, 1fr));
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 600px) {
+      .chart-grid { grid-template-columns: 1fr; }
+    }
+    .chart-card {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow-sm);
+    }
+    .chart-card svg {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .chart-caption {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin-top: 10px;
+    }
+
+    /* Callout */
+    .callout {
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius-sm);
+      padding: 16px 20px;
+      margin-top: 16px;
+    }
+    .callout h4 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      color: var(--text);
+    }
+    .callout p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-secondary);
+    }
+
+    /* JSON Code Block */
+    .code-box {
+      background: var(--bg-code);
+      color: #e2e8f0;
+      border-radius: var(--radius);
+      overflow: hidden;
+      border: 1px solid var(--border-strong);
+      margin-top: 16px;
+    }
+    .code-box-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 10px 16px;
+      background: rgba(255, 255, 255, 0.05);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 12.5px;
+      color: #94a3b8;
+    }
+    .code-box pre {
+      margin: 0;
+      padding: 16px 18px;
+      overflow-x: auto;
+      font-size: 12.5px;
+      line-height: 1.55;
+      max-height: 460px;
+    }
+
+    .hidden { display: none !important; }
+
+    footer {
+      margin-top: 56px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      font-size: 12.5px;
+      color: var(--text-muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    @media print {
+      .topbar, .filter-bar, .btn { display: none !important; }
+      body { background: #ffffff; color: #000000; }
+      .hero, .panel, .metric-card, .chart-card, .table-wrap { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Sticky Top Navigation -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <span class="brand-dot"></span>
+        <span>LLM Code2Video Core Metrics</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a href="#scope">分析边界</a>
+        <a href="#pillars">6 大核心能力</a>
+        <a href="#metrics">18 项 Metrics</a>
+        <a href="#scaling">测试时扩展 ROI</a>
+        <a href="#roadmap">项目优化落地</a>
+      </nav>
+      <div class="topbar-actions">
+        <button class="btn" id="themeToggle" type="button">切换深色模式</button>
+        <button class="btn" onclick="window.print()" type="button">打印 / 导出 PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container" id="top">
+    <!-- Hero Executive Summary -->
+    <div class="hero">
+      <div class="meta-row">
+        <span class="meta-pill">原文：<a href="https://nvlabs.github.io/Sana/Can-LLMs-Replace-Video-Diffusion/" target="_blank" rel="noopener">NVlabs · Can LLMs Replace Video Diffusion Models?</a></span>
+        <span class="meta-pill">日期：2026-12-07</span>
+        <span class="meta-pill">作者：Qihang Cao, Haozhe Liu, Tian Ye, Jiawang Bian, Song Han, Enze Xie</span>
+        <span class="meta-pill">核心模型：Fable 5.2 + Blender / Code Engines</span>
+        <span class="meta-pill">优化目标：<code class="mono">ads_3d_benchmark_code2video</code></span>
+      </div>
+      <h1>LLM 视频生成核心能力与量化指标体系（Code2Video 优化指南）</h1>
+      <p class="lead">
+        深度解析 NVIDIA NVlabs 研究博客《Can LLMs Replace Video Diffusion Models?》，严格聚焦 <strong>LLM 代码生成视频（Code + Renderer）的结构性优势</strong>，主动剔除 Diffusion 模型的写实视觉先验域，抽取出一套可直接作为工程参数的 <strong>6 大核心能力 × 18 项量化 Metrics</strong>，用于指导 <code class="mono">ads_3d_benchmark_code2video</code> 的门禁建设、闭环精修与成本优化。
+      </p>
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-value">6</div>
+          <div class="kpi-label">大 LLM 视频核心能力域</div>
+          <div class="kpi-sub">覆盖分层结构、时序、一致性、运动学、精修与下游引导</div>
+        </div>
+        <div class="kpi-card emerald">
+          <div class="kpi-value">18</div>
+          <div class="kpi-label">项核心可量化 Metrics</div>
+          <div class="kpi-sub">8 项 P0 核心门禁 · 7 项 P1 进阶质量 · 3 项 P2 效率治理</div>
+        </div>
+        <div class="kpi-card violet">
+          <div class="kpi-value">75%</div>
+          <div class="kpi-label">产品广告视频 Code 主导占比</div>
+          <div class="kpi-sub">原文 Creator's Perspective 评估：Product videos &amp; ads 75% Code / 25% Diffusion</div>
+        </div>
+        <div class="kpi-card amber">
+          <div class="kpi-value">100%</div>
+          <div class="kpi-label">可工程化自动测量闭环</div>
+          <div class="kpi-sub">支持 Blender <code class="mono">bpy</code> 遥测、Python AST 静态分析与 VLM 混合校验</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Section 1: Scope Filter -->
+    <section id="scope">
+      <div class="section-header">
+        <div class="section-kicker">Section 01 · Scope Filter</div>
+        <h2>分析边界与过滤原则：保留 LLM 擅长 vs. 剔除 Diffusion 擅长</h2>
+        <p class="section-desc">
+          原文结论明确指出：现实世界自然演化，相机只需记录；而代码生成视频必须显式构建背后的几何、物理、材质与运动机制。因此优化 Code2Video 时，必须把算力与指标聚焦在“可参数化、可验证的结构控制”，而非强迫 LLM 用代码死磕 Diffusion 擅长的视觉先验。
+        </p>
+      </div>
+
+      <div class="contrast-grid">
+        <div class="panel include">
+          <h3>✅ 纳入核心优化域（LLM / Code-based 擅长）</h3>
+          <ul>
+            <li><strong>动态图形与帧级精准剪辑</strong>（Motion graphics &amp; frame-accurate video editing）：切点、镜头顺序、字幕与音画同步精确到单帧。</li>
+            <li><strong>游戏、交互世界与规则重建</strong>（Games, interactive worlds &amp; mechanics）：恢复显式状态机与交互逻辑，响应新输入而非死板回放。</li>
+            <li><strong>3D 场景、相机、材质与运动的分层结构重建</strong>（Layered scene/camera/material/motion）：命名部件、独立材质与可复用相机轨道，支持任意局部改色/重打光/换机位。</li>
+            <li><strong>严格指令遵循与多镜头脚本叙事</strong>（Prompt following &amp; scripted actions）：高密度多步骤动作与长剧本零遗漏、无幻觉增删角色。</li>
+            <li><strong>参数化可控物理仿真与精确运动学约束</strong>（Controllable physics &amp; kinematics）：零穿模、亚毫米级接触防滑步、可调物理参数与反事实编辑。</li>
+            <li><strong>精确局部编辑、可复现性与既有资产编排</strong>（Reproducibility &amp; media orchestration）：低 diff 局部 Patch、技能复用与真实素材零畸变整合。</li>
+          </ul>
+        </div>
+        <div class="panel exclude">
+          <h3>🚫 明确忽略 / 交由下游（Diffusion &amp; Cycles 擅长，不纳入代码硬指标）</h3>
+          <ul>
+            <li><strong>写实像素级画面与照片级质感</strong>（Photorealistic video pixels）：复杂焦散、次表面散射与电影胶片颗粒感交由离线 Cycles 路径追踪或 I2V 增强。</li>
+            <li><strong>真实人类外貌与微妙面部表演</strong>（Realistic human appearance &amp; subtle acting）：皮肤毛孔、发丝与微表情细节属于强数据先验，代码迭代边际收益极低。</li>
+            <li><strong>复杂自然不规则纹理与微尺度流体/布料</strong>（Complex textures, foam, fray）：碎浪白沫、破损旗帜边缘、复杂环境反射不作为代码几何硬门禁。</li>
+            <li><strong>高度自然富有表现力的生物平衡韵律</strong>（Natural expressive motion）：代码可保证脚不滑步、零穿模，但难以仅靠代码达到真人级松弛感。</li>
+            <li><strong>单图脑补未观测视角</strong>（Plausible unseen / novel views）：原文实测代码 3D 头花 <strong>≥$872</strong> 跑 10 轮仍仅 <strong>5.25</strong> 分（SFace <strong>0.196–0.202</strong>），远低于扩散模型 <strong>0.414</strong>，严禁在 Code 阶段盲目堆轮次。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- Inline SVG Chart 1: 8 Genres Code Share -->
+      <div class="chart-card">
+        <h3>原文 Creator's Perspective：8 类视频体裁的 Code 主导占比</h3>
+        <svg viewBox="0 0 920 330" role="img" aria-label="8类视频体裁的Code占比条形图">
+          <defs>
+            <linearGradient id="codeGrad" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#2563eb" />
+              <stop offset="100%" stop-color="#059669" />
+            </linearGradient>
+            <linearGradient id="adsGrad" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#7c3aed" />
+              <stop offset="100%" stop-color="#2563eb" />
+            </linearGradient>
+          </defs>
+          <!-- Grid lines -->
+          <g stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3 3">
+            <line x1="250" y1="25" x2="250" y2="285" />
+            <line x1="400" y1="25" x2="400" y2="285" />
+            <line x1="550" y1="25" x2="550" y2="285" />
+            <line x1="700" y1="25" x2="700" y2="285" />
+            <line x1="850" y1="25" x2="850" y2="285" />
+          </g>
+          <!-- Axis labels -->
+          <g fill="currentColor" fill-opacity="0.6" font-size="11.5" text-anchor="middle">
+            <text x="250" y="305">0%</text>
+            <text x="400" y="305">25%</text>
+            <text x="550" y="305">50%</text>
+            <text x="700" y="305">75%</text>
+            <text x="850" y="305">100%</text>
+          </g>
+          <!-- Legend -->
+          <g font-size="12" fill="currentColor">
+            <rect x="250" y="4" width="12" height="12" rx="3" fill="url(#codeGrad)" />
+            <text x="268" y="14">Code 生成主导</text>
+            <rect x="372" y="4" width="12" height="12" rx="3" fill="url(#adsGrad)" />
+            <text x="390" y="14">本项目核心体裁（产品广告 75%）</text>
+            <rect x="595" y="4" width="12" height="12" rx="3" fill="#cbd5e1" fill-opacity="0.65" />
+            <text x="613" y="14">Diffusion 外观补全 / 实拍素材</text>
+          </g>
+          <!-- Rows (width 600 = 100%) -->
+          <g font-size="13" fill="currentColor">
+            <!-- 1. Motion graphics 100% -->
+            <text x="238" y="48" text-anchor="end">Motion graphics 动态图形</text>
+            <rect x="250" y="34" width="600" height="20" rx="5" fill="url(#codeGrad)" />
+            <text x="858" y="48" font-weight="700">100%</text>
+
+            <!-- 2. Educational videos 100% -->
+            <text x="238" y="80" text-anchor="end">Educational videos 科普教育</text>
+            <rect x="250" y="66" width="600" height="20" rx="5" fill="url(#codeGrad)" />
+            <text x="858" y="80" font-weight="700">100%</text>
+
+            <!-- 3. Product videos & ads 75% (HIGHLIGHT) -->
+            <text x="238" y="112" text-anchor="end" font-weight="700" fill="#2563eb">★ Product videos &amp; ads 产品广告</text>
+            <rect x="250" y="98" width="600" height="20" rx="5" fill="#cbd5e1" fill-opacity="0.45" />
+            <rect x="250" y="98" width="450" height="20" rx="5" fill="url(#adsGrad)" />
+            <text x="858" y="112" font-weight="800" fill="#2563eb">75%</text>
+
+            <!-- 4. Games & interactive worlds 75% -->
+            <text x="238" y="144" text-anchor="end">Games &amp; interactive worlds 游戏</text>
+            <rect x="250" y="130" width="600" height="20" rx="5" fill="#cbd5e1" fill-opacity="0.45" />
+            <rect x="250" y="130" width="450" height="20" rx="5" fill="url(#codeGrad)" />
+            <text x="858" y="144" font-weight="700">75%</text>
+
+            <!-- 5. VFX 75% -->
+            <text x="238" y="176" text-anchor="end">Visual effects (VFX) 视效</text>
+            <rect x="250" y="162" width="600" height="20" rx="5" fill="#cbd5e1" fill-opacity="0.45" />
+            <rect x="250" y="162" width="450" height="20" rx="5" fill="url(#codeGrad)" />
+            <text x="858" y="176" font-weight="700">75%</text>
+
+            <!-- 6. Animated films 50% -->
+            <text x="238" y="208" text-anchor="end">Animated films 动画电影</text>
+            <rect x="250" y="194" width="600" height="20" rx="5" fill="#cbd5e1" fill-opacity="0.45" />
+            <rect x="250" y="194" width="300" height="20" rx="5" fill="url(#codeGrad)" />
+            <text x="858" y="208" font-weight="700">50%</text>
+
+            <!-- 7. Live-action films 25% -->
+            <text x="238" y="240" text-anchor="end">Live-action films 真人实拍电影</text>
+            <rect x="250" y="226" width="600" height="20" rx="5" fill="#cbd5e1" fill-opacity="0.45" />
+            <rect x="250" y="226" width="150" height="20" rx="5" fill="url(#codeGrad)" />
+            <text x="858" y="240" font-weight="700">25%</text>
+
+            <!-- 8. Documentaries & news 10% -->
+            <text x="238" y="272" text-anchor="end">Documentaries &amp; news 纪录片/新闻</text>
+            <rect x="250" y="258" width="600" height="20" rx="5" fill="#cbd5e1" fill-opacity="0.45" />
+            <rect x="250" y="258" width="60" height="20" rx="5" fill="url(#codeGrad)" />
+            <text x="858" y="272" font-weight="700">10%</text>
+          </g>
+        </svg>
+        <div class="chart-caption">
+          数据来源：NVlabs 原文交互图谱（<code class="mono">data-code</code> / <code class="mono">data-rest</code>）。原文对 <strong>Product videos &amp; ads</strong> 的评述：<em>"Code enables precise control over product presentation, camera movements, lighting, and shot composition, with easy editing and reproducibility."</em> 其余 25% 负责真实人手交互与极端写实自然外观。
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: 6 Core Capabilities -->
+    <section id="pillars">
+      <div class="section-header">
+        <div class="section-kicker">Section 02 · Core Capabilities</div>
+        <h2>LLM 视频生成 6 大核心能力架构</h2>
+        <p class="section-desc">
+          点击任意能力卡片，可直接跳转并筛选下方对应的量化 Metrics。这 6 大支柱构成了 Code2Video 区别于像素扩散模型的结构性护城河。
+        </p>
+      </div>
+
+      <div class="pillar-grid">
+        <div class="pillar-card" data-jump-pillar="P1">
+          <div class="pillar-top">
+            <span class="pillar-num">Pillar 1</span>
+            <span class="pillar-count">4 项 Metrics (M01–M04)</span>
+          </div>
+          <h3>分层结构建模与显式可编辑表示</h3>
+          <div class="pillar-en">Layered Scene, Camera, Material &amp; Representation</div>
+          <p class="pillar-desc">不仅还原画面，更构建具备语义命名的 3D 部件、独立 PBR 材质与精准相机轨道，支持独立改色、移位、重打光与换机位。</p>
+        </div>
+
+        <div class="pillar-card" data-jump-pillar="P2">
+          <div class="pillar-top">
+            <span class="pillar-num">Pillar 2</span>
+            <span class="pillar-count">3 项 Metrics (M05–M07)</span>
+          </div>
+          <h3>严格指令遵循、多镜头叙事与帧级时序</h3>
+          <div class="pillar-en">Prompt Following, Script Fidelity &amp; Frame Timing</div>
+          <p class="pillar-desc">将多镜头剧本、定时动作与剪辑逻辑编译为确定性时间线，实现 100% 节拍完成率、±1–2 帧级事件触发与高相关速度曲线。</p>
+        </div>
+
+        <div class="pillar-card" data-jump-pillar="P3">
+          <div class="pillar-top">
+            <span class="pillar-num">Pillar 3</span>
+            <span class="pillar-count">2 项 Metrics (M08–M09)</span>
+          </div>
+          <h3>跨镜头空间持久性与多视角物理一致性</h3>
+          <div class="pillar-en">Spatial Persistence &amp; Multi-View Invariance</div>
+          <p class="pillar-desc">依托单一 3D 世界状态与共享物理烘焙，彻底杜绝跨镜头道具消失/位移与多机位物理倒塌不一致等扩散顽疾。</p>
+        </div>
+
+        <div class="pillar-card" data-jump-pillar="P4">
+          <div class="pillar-top">
+            <span class="pillar-num">Pillar 4</span>
+            <span class="pillar-count">4 项 Metrics (M10–M13)</span>
+          </div>
+          <h3>精确运动学、接触约束与可控物理仿真</h3>
+          <div class="pillar-en">Kinematic Precision, Collision Safety &amp; Physics</div>
+          <p class="pillar-desc">直接通过 3D 几何/网格状态约束实现亚毫米防滑步、零网格穿模、合理角速度边界与少量参数驱动的反事实物理编辑。</p>
+        </div>
+
+        <div class="pillar-card" data-jump-pillar="P5">
+          <div class="pillar-top">
+            <span class="pillar-num">Pillar 5</span>
+            <span class="pillar-count">4 项 Metrics (M14–M17)</span>
+          </div>
+          <h3>高参数化密度、结构化闭环精修与扩展效率</h3>
+          <div class="pillar-en">Parameterization, Regression Discipline &amp; Scaling ROI</div>
+          <p class="pillar-desc">通过高密度命名数值参数、高频同测回归复检、精细调参步长与边际收益早停策略，把 LLM 算力用在刀刃上。</p>
+        </div>
+
+        <div class="pillar-card" data-jump-pillar="P6">
+          <div class="pillar-top">
+            <span class="pillar-num">Pillar 6</span>
+            <span class="pillar-count">1 项综合 Metric (M18)</span>
+          </div>
+          <h3>既有资产编排、技能复用与下游引导纯净度</h3>
+          <div class="pillar-en">Asset Orchestration, Skill Reuse &amp; Clean Handoff</div>
+          <p class="pillar-desc">沉淀可复用商业 Skill 实现十倍至百倍提速，无损编排真实 CAD/档案素材，并为 Cycles / Seedance 提供零缺陷结构引导。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Interactive 18 Metrics Explorer -->
+    <section id="metrics">
+      <div class="section-header">
+        <div class="section-kicker">Section 03 · 18 Core Metrics</div>
+        <h2>Code2Video 核心 Metrics 完整列表与衡量指南</h2>
+        <p class="section-desc">
+          支持按能力域、优先级（P0/P1/P2）、测量方式与关键词多维检索。点击总览表任意行可快速定位至下方详细说明与公式卡片。
+        </p>
+      </div>
+
+      <!-- Filter Bar -->
+      <div class="filter-bar">
+        <div class="filter-row" id="pillarFilters">
+          <span class="filter-label">能力支柱</span>
+          <button class="chip active" data-filter-pillar="ALL" type="button">全部 (18)</button>
+          <button class="chip" data-filter-pillar="P1" type="button">P1 分层结构</button>
+          <button class="chip" data-filter-pillar="P2" type="button">P2 指令与时序</button>
+          <button class="chip" data-filter-pillar="P3" type="button">P3 空间与多视角</button>
+          <button class="chip" data-filter-pillar="P4" type="button">P4 运动学与物理</button>
+          <button class="chip" data-filter-pillar="P5" type="button">P5 参数化与效率</button>
+          <button class="chip" data-filter-pillar="P6" type="button">P6 复用与引导</button>
+        </div>
+        <div class="filter-row" id="priorityFilters">
+          <span class="filter-label">优先级</span>
+          <button class="chip active" data-filter-priority="ALL" type="button">全部</button>
+          <button class="chip" data-filter-priority="P0" type="button">P0 核心门禁</button>
+          <button class="chip" data-filter-priority="P1" type="button">P1 进阶质量</button>
+          <button class="chip" data-filter-priority="P2" type="button">P2 效率治理</button>
+        </div>
+        <div class="filter-row" id="methodFilters">
+          <span class="filter-label">测量方式</span>
+          <button class="chip active" data-filter-method="ALL" type="button">全部</button>
+          <button class="chip" data-filter-method="prog" type="button">Blender/程序自动测量</button>
+          <button class="chip" data-filter-method="ast" type="button">Python AST 静态分析</button>
+          <button class="chip" data-filter-method="vlm" type="button">VLM / 混合评估</button>
+        </div>
+        <div class="filter-row">
+          <span class="filter-label">关键词</span>
+          <input class="search-input" id="metricSearch" type="search" placeholder="搜索指标名、英文术语、公式或原文案例（如：穿模、SSIM、BVH、1,700、$83）..." />
+          <span class="filter-stats" id="filterStats">显示 18 / 18 项指标</span>
+        </div>
+      </div>
+
+      <!-- Master Summary Table -->
+      <div class="table-wrap">
+        <table id="metricsSummaryTable">
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>指标名称</th>
+              <th>能力域</th>
+              <th>优先级</th>
+              <th>原文基准参考</th>
+              <th>测量方式</th>
+              <th>Code2Video 目标阈值</th>
+              <th>本项目状态</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="clickable" data-target="card-M01" data-pillar="P1" data-priority="P0" data-method="prog" data-search="M01 相机轨迹位置与航向误差 Camera Trajectory Heading Error Desk 0.7% Barbershop 2.0% VGGT SuperTuxKart 986m 1.5°">
+              <td class="mono"><strong>M01</strong></td>
+              <td>相机轨迹位置与航向误差</td>
+              <td>P1 分层结构</td>
+              <td><span class="badge badge-p0">P0 核心</span></td>
+              <td>Desk 0.7% / Barbershop 2.0% (路径跨度)；1.5° 航向</td>
+              <td><span class="badge badge-prog">Blender/程序</span></td>
+              <td>路径误差 ≤ 2.0%，航向 ≤ 1.5°</td>
+              <td><span class="badge badge-upgrade">待增强</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M02" data-pillar="P1" data-priority="P1" data-method="prog" data-search="M02 场景几何与相对深度误差 Scene Geometry Relative Depth Error Desk 5.3% Barbershop 6.4% VGGT AbsRel">
+              <td class="mono"><strong>M02</strong></td>
+              <td>场景几何与相对深度误差</td>
+              <td>P1 分层结构</td>
+              <td><span class="badge badge-p1">P1 进阶</span></td>
+              <td>Desk 5.3% / Barbershop 6.4% (vs VGGT 8.7%)</td>
+              <td><span class="badge badge-prog">Blender/程序</span></td>
+              <td>物理尺寸 ≤ 5%，深度 AbsRel ≤ 6%</td>
+              <td><span class="badge badge-upgrade">待增强</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M03" data-pillar="P1" data-priority="P0" data-method="prog" data-search="M03 语义分层粒度与材质解耦度 Structural Decomposition Material Decoupling 269 804 86 105 Principled BSDF">
+              <td class="mono"><strong>M03</strong></td>
+              <td>语义分层粒度与材质解耦度</td>
+              <td>P1 分层结构</td>
+              <td><span class="badge badge-p0">P0 核心</span></td>
+              <td>Desk 269 部件/86 材质；Barbershop 804 部件/105 材质</td>
+              <td><span class="badge badge-prog">Blender/程序</span></td>
+              <td>0 默认命名，PBR ≥ 0.85，部件 ≥ 3–10</td>
+              <td><span class="badge badge-done">已覆盖</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M04" data-pillar="P1" data-priority="P2" data-method="vlm" data-search="M04 表示方式权衡指数 显式网格 图元保真度 Representation Editability Fidelity Gaussians 31.9 dB Meshes 23.4 dB PSNR">
+              <td class="mono"><strong>M04</strong></td>
+              <td>表示方式权衡：显式网格 vs. 图元</td>
+              <td>P1 分层结构</td>
+              <td><span class="badge badge-p2">P2 治理</span></td>
+              <td>3DGS 31.9 dB vs Mesh 23.4 dB；Mesh 支持重打光</td>
+              <td><span class="badge badge-vlm">混合评估</span></td>
+              <td>商业广告强制 explicit/hybrid mesh</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M05" data-pillar="P2" data-priority="P0" data-method="vlm" data-search="M05 原子动作与脚本节拍完成率 Atomic Action Script-Beat Recall Last Train 6/6 10/10 Paper boat Iced tea Red fox">
+              <td class="mono"><strong>M05</strong></td>
+              <td>原子动作与脚本节拍完成率</td>
+              <td>P2 指令与时序</td>
+              <td><span class="badge badge-p0">P0 核心</span></td>
+              <td>Last Train 6/6 (H3 2/6)；Action Following 10/10 (H3 5/10)</td>
+              <td><span class="badge badge-vlm">VLM/混合</span></td>
+              <td>Beat Recall == 100%，0 幻觉增删</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M06" data-pillar="P2" data-priority="P0" data-method="prog" data-search="M06 帧级事件与剪辑切点时序精度 Frame-Level Event Cut Timing Error 1-2 frames SuperTux 63/64 Sintel 牛顿摆">
+              <td class="mono"><strong>M06</strong></td>
+              <td>帧级事件与剪辑切点时序精度</td>
+              <td>P2 指令与时序</td>
+              <td><span class="badge badge-p0">P0 核心</span></td>
+              <td>14 事件均 ≤ 1–2 帧；SuperTux 63/64 ≤ ±1 帧；Sintel 帧级</td>
+              <td><span class="badge badge-prog">Blender/程序</span></td>
+              <td>|Δf| ≤ 1–2 frames（关键帧切点 0 帧）</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M07" data-pillar="P2" data-priority="P1" data-method="prog" data-search="M07 速度曲线与运动节奏相关性 Velocity Profile Pacing Correlation SuperTuxKart 0.97">
+              <td class="mono"><strong>M07</strong></td>
+              <td>速度曲线与运动节奏相关性</td>
+              <td>P2 指令与时序</td>
+              <td><span class="badge badge-p1">P1 进阶</span></td>
+              <td>SuperTuxKart 速度曲线相关系数 r = 0.97</td>
+              <td><span class="badge badge-prog">Blender/程序</span></td>
+              <td>参考跟随 r ≥ 0.90；平滑缓动无停滞</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M08" data-pillar="P3" data-priority="P0" data-method="prog" data-search="M08 跨镜头空间与物体状态持久性 Spatial Object State Persistence SSIM 0.86 0.26 0.55 Last Train 7.8 8.3">
+              <td class="mono"><strong>M08</strong></td>
+              <td>跨镜头空间与物体状态持久性</td>
+              <td>P3 空间与多视角</td>
+              <td><span class="badge badge-p0">P0 核心</span></td>
+              <td>木箱回归 SSIM 0.86 (H3 0.26/0.55)；剧本一致性 7.8–8.3</td>
+              <td><span class="badge badge-prog">Blender/程序</span></td>
+              <td>静态状态漂移 0，回访 SSIM ≥ 0.85</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M09" data-pillar="P3" data-priority="P1" data-method="prog" data-search="M09 多视角物理与几何一致性 Multi-View Physical Invariance Catapult 投石机 3 cameras">
+              <td class="mono"><strong>M09</strong></td>
+              <td>多视角物理与几何一致性</td>
+              <td>P3 空间与多视角</td>
+              <td><span class="badge badge-p1">P1 进阶</span></td>
+              <td>投石机 3 机位共享单一物理仿真，终态 100% 一致</td>
+              <td><span class="badge badge-prog">Blender/程序</span></td>
+              <td>跨相机世界矩阵差异 == 0.0</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M10" data-pillar="P4" data-priority="P0" data-method="prog" data-search="M10 接触贴合与防滑步漂浮精度 Contact Placement Sliding Precision 0.001 cm 0.0005 cm 6/6 steps 4.1 px">
+              <td class="mono"><strong>M10</strong></td>
+              <td>接触贴合与防滑步/漂浮精度</td>
+              <td>P4 运动学与物理</td>
+              <td><span class="badge badge-p0">P0 核心</span></td>
+              <td>脚部滑步 &lt; 0.001 cm (≤ 0.0005 cm)；6/6 石阶精准踩踏</td>
+              <td><span class="badge badge-prog">Blender/程序</span></td>
+              <td>锚定滑移 &lt; 0.1 mm，垂直贴合 &lt; 0.5 mm</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M11" data-pillar="P4" data-priority="P0" data-method="prog" data-search="M11 网格穿模次数与最小安全间隙 Mesh Interpenetration Min Clearance BVH 21 0 3 cm Wushu">
+              <td class="mono"><strong>M11</strong></td>
+              <td>网格穿模次数与最小安全间隙</td>
+              <td>P4 运动学与物理</td>
+              <td><span class="badge badge-p0">P0 核心</span></td>
+              <td>武术穿模 (&gt;1 cm) 从 21 降至 0；棍头间隙 ≥ 3 cm</td>
+              <td><span class="badge badge-prog">Blender/程序</span></td>
+              <td>非预期穿模 == 0，部件间隙 ≥ 1–2 mm</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M12" data-pillar="P4" data-priority="P1" data-method="prog" data-search="M12 运动学峰值角速度与加速度平滑边界 Kinematic Velocity Jerk Bound 5,399 913 deg/s">
+              <td class="mono"><strong>M12</strong></td>
+              <td>运动学峰值角速度与平滑边界</td>
+              <td>P4 运动学与物理</td>
+              <td><span class="badge badge-p1">P1 进阶</span></td>
+              <td>肩部峰值角速度从 5,399°/s 降至 913°/s，消除抽搐</td>
+              <td><span class="badge badge-prog">Blender/程序</span></td>
+              <td>运镜角速度 ≤ 90–180°/s，无单帧瞬移</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M13" data-pillar="P4" data-priority="P1" data-method="ast" data-search="M13 参数化动力学简约度与反事实可编辑性 Parametric Parsimony Counterfactual Editability Newton 6 8/8">
+              <td class="mono"><strong>M13</strong></td>
+              <td>参数化动力学简约度与反事实编辑</td>
+              <td>P4 运动学与物理</td>
+              <td><span class="badge badge-p1">P1 进阶</span></td>
+              <td>6 参数预测后 4s 全部 8/8 碰撞；一键改 2/3 球、逆风</td>
+              <td><span class="badge badge-ast">AST/扰动</span></td>
+              <td>单参数反事实重渲染通过率 100%，diff ≤ 0.15</td>
+              <td><span class="badge badge-upgrade">待增强</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M14" data-pillar="P5" data-priority="P1" data-method="ast" data-search="M14 代码可调数值参数密度 Exposed Adjustable Numeric Parameter Density 1,700 1,070 1,080 Ballet">
+              <td class="mono"><strong>M14</strong></td>
+              <td>代码可调数值参数密度</td>
+              <td>P5 参数化与效率</td>
+              <td><span class="badge badge-p1">P1 进阶</span></td>
+              <td>Fable 5.2 暴露 1,700 数值参数 (vs Fable 5.1 1,070 / Opus 1,080)</td>
+              <td><span class="badge badge-ast">Python AST</span></td>
+              <td>顶层 SCENE_PARAMS 命名参数占比 ≥ 70%</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M15" data-pillar="P5" data-priority="P0" data-method="prog" data-search="M15 迭代修改的同测回归复检率 Regression Re-Check Rate 8.5% 1.5% patch">
+              <td class="mono"><strong>M15</strong></td>
+              <td>迭代修改的同测回归复检率</td>
+              <td>P5 参数化与效率</td>
+              <td><span class="badge badge-p0">P0 核心</span></td>
+              <td>Fable 5.2 同测复检率 8.5% (vs Fable 5.1 / Opus 1.5%)</td>
+              <td><span class="badge badge-prog">流水线门禁</span></td>
+              <td>工程强制 100% 回归复检，退化率 0%</td>
+              <td><span class="badge badge-upgrade">待增强</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M16" data-pillar="P5" data-priority="P2" data-method="ast" data-search="M16 精修调参中位步长 Median Parameter Tuning Step Size 17% 16% 25% diff_ratio">
+              <td class="mono"><strong>M16</strong></td>
+              <td>精修调参中位步长</td>
+              <td>P5 参数化与效率</td>
+              <td><span class="badge badge-p2">P2 治理</span></td>
+              <td>Fable 5.2 中位调参步长 17% (vs Opus 5.5 粗放跳变 25%)</td>
+              <td><span class="badge badge-ast">AST Diff</span></td>
+              <td>精修轮中位步长 10%–25%，diff_ratio ≤ 0.40</td>
+              <td><span class="badge badge-upgrade">待增强</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M17" data-pillar="P5" data-priority="P0" data-method="vlm" data-search="M17 测试时扩展边际收益与早停饱和点 Test-Time Scaling ROI Saturation $29 $42 $44 $83 $872">
+              <td class="mono"><strong>M17</strong></td>
+              <td>测试时扩展边际收益与早停饱和点</td>
+              <td>P5 参数化与效率</td>
+              <td><span class="badge badge-p0">P0 核心</span></td>
+              <td>牛顿摆 $83 达 8.75 超扩散；未见人脸 $872 仍困 5.25</td>
+              <td><span class="badge badge-vlm">成本-质量</span></td>
+              <td>连续 2 轮 ΔScore &lt; 0.25 或视觉先验缺陷即早停</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+            <tr class="clickable" data-target="card-M18" data-pillar="P6" data-priority="P1" data-method="vlm" data-search="M18 技能复用加速比与下游引导纯净度 Skill Reuse Speedup Downstream Guide Fidelity 11 h 4 minutes Apollo 11 H3">
+              <td class="mono"><strong>M18</strong></td>
+              <td>技能复用加速比与下游引导纯净度</td>
+              <td>P6 复用与引导</td>
+              <td><span class="badge badge-p1">P1 进阶</span></td>
+              <td>武术 Skill 11 h → 4 min；Apollo 11 45 镜头；灰模引导 H3</td>
+              <td><span class="badge badge-vlm">效能+验真</span></td>
+              <td>模板复用提速 ≥ 5×，移交前 0 几何缺陷</td>
+              <td><span class="badge badge-new">建议新增</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 18 Detailed Metric Cards -->
+      <div class="metrics-grid" id="metricsCards">
+        <!-- M01 -->
+        <article class="metric-card" id="card-M01" data-pillar="P1" data-priority="P0" data-method="prog" data-search="M01 相机轨迹位置与航向误差 Camera Trajectory Heading Error Desk 0.7% Barbershop 2.0% VGGT SuperTuxKart 986m 1.5°">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M01</span><span class="metric-title">相机轨迹位置与航向误差</span></div>
+              <div class="metric-en">Camera Trajectory &amp; Heading Error · Pillar 1</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p0">P0 核心门禁</span>
+              <span class="badge badge-prog">Blender/程序自动测量</span>
+              <span class="badge badge-upgrade">待增强</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>衡量代码生成的相机轨道在 3D 空间中的位置与朝向精度。LLM 代码驱动的显式相机 Rig 是保障电影感推镜、环绕和构图可复现的核心优势。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>在 TUM RGB-D 场景重建中，Fable 5.2 相机轨迹误差为 <strong>Desk 0.7%</strong>（vs VGGT 0.8%）、<strong>Barbershop 2.0%</strong>（vs VGGT 2.0%），指标为路径跨度百分比；在 3D SuperTuxKart 986 m 赛道中，平均位置偏差仅 <strong>~1 m (~0.10%)</strong>，航向偏差 <strong>1.5°</strong>。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>逐帧从 Blender 导出 <code class="mono">camera.matrix_world</code>，与 <code class="mono">plan.json</code> 目标轨道或参考相机序列比对归一化绝对轨迹误差（ATE）与航向角误差：</p>
+            <code class="metric-formula">Cam_Pos_Err = mean(||p_t - p*_t||_2) / L_path_span × 100% ;  Heading_Err = mean(|θ_t - θ*_t|)</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>路径偏差 ≤ 2.0%，航向误差 ≤ 1.5°</span>
+            <span><strong>落地模块：</strong><code class="mono">blender_runner.py</code></span>
+          </div>
+        </article>
+
+        <!-- M02 -->
+        <article class="metric-card" id="card-M02" data-pillar="P1" data-priority="P1" data-method="prog" data-search="M02 场景几何与相对深度误差 Scene Geometry Relative Depth Error Desk 5.3% Barbershop 6.4% VGGT AbsRel">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M02</span><span class="metric-title">场景几何与相对深度误差</span></div>
+              <div class="metric-en">Scene Geometry &amp; Relative Depth Error · Pillar 1</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p1">P1 进阶质量</span>
+              <span class="badge badge-prog">Blender/程序自动测量</span>
+              <span class="badge badge-upgrade">待增强</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>评估场景中主产品与道具的真实物理尺度、纵深层次与空间比例准确性，防止出现“微缩/巨型比例失调”破坏后续景深、光照衰减与阴影真实感。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>Fable 5.2 在 <strong>Desk</strong> 的相对深度误差为 <strong>5.3%</strong>（VGGT 3.1%），在更复杂的 <strong>Barbershop</strong> 为 <strong>6.4%</strong>，直接优于专业几何模型 VGGT（8.7%）。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>对比 Blender 前景物体世界包围盒尺寸、部件间距及 Z-Pass 深度与 <code class="mono">commercial_spec.json</code> 设定物理高度（<code class="mono">physical_height_m</code>）或正视参考图的相对绝对误差：</p>
+            <code class="metric-formula">AbsRel_Depth = mean(|d_pred - d_ref| / max(d_ref, ε)) × 100%</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>物理尺寸误差 ≤ 5%，相对深度 ≤ 6%</span>
+            <span><strong>落地模块：</strong><code class="mono">blender_runner.py</code> / <code class="mono">scale_target_gate</code></span>
+          </div>
+        </article>
+
+        <!-- M03 -->
+        <article class="metric-card" id="card-M03" data-pillar="P1" data-priority="P0" data-method="prog" data-search="M03 语义分层粒度与材质解耦度 Structural Decomposition Material Decoupling 269 804 86 105 Principled BSDF">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M03</span><span class="metric-title">语义分层粒度与材质解耦度</span></div>
+              <div class="metric-en">Structural Decomposition &amp; Material Decoupling · Pillar 1</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p0">P0 核心门禁</span>
+              <span class="badge badge-prog">Blender/程序自动测量</span>
+              <span class="badge badge-done">已覆盖</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>衡量场景是否真正拆解为独立、有语义命名的几何部件与解耦 PBR 材质，而不是一整块“死网格”。这是支持单部件动画、爆炸图与独立重打光的地基。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>VGGT 仅能输出无语义点云；Fable 5.2 在 <strong>Desk</strong> 重建了 <strong>269</strong> 个语义命名部件与 <strong>86</strong> 种独立材质，在 <strong>Barbershop</strong> 重建了 <strong>804</strong> 个部件与 <strong>105</strong> 种材质，实现 OpenIllumination 跨光照重打光。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>遍历 <code class="mono">bpy.data.objects</code> 与 <code class="mono">bpy.data.materials</code>，检查命名卫生、层级父子绑定与 <code class="mono">Principled BSDF</code> 节点占比：</p>
+            <code class="metric-formula">PBR_Ratio = N_principled_mats / N_fg_mats ;  Hygiene = (N_default_primitives == 0) ∧ (N_named_parts ≥ K)</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>0 默认命名，PBR ≥ 0.85，前景部件 ≥ 3–10</span>
+            <span><strong>落地模块：</strong><code class="mono">scene_hygiene</code> / <code class="mono">material_pbr_sanity</code></span>
+          </div>
+        </article>
+
+        <!-- M04 -->
+        <article class="metric-card" id="card-M04" data-pillar="P1" data-priority="P2" data-method="vlm" data-search="M04 表示方式权衡指数 显式网格 图元保真度 Representation Editability Fidelity Gaussians 31.9 dB Meshes 23.4 dB PSNR">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M04</span><span class="metric-title">表示方式权衡：显式网格 vs. 图元拟合</span></div>
+              <div class="metric-en">Representation Editability-Fidelity Routing · Pillar 1</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p2">P2 效率治理</span>
+              <span class="badge badge-vlm">混合架构评估</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>代码生成视频并非绑定单一表示。需在流程起点根据任务目标在“显式 3D 网格（强控制/可重打光）”与“参数化图元/3DGS（高像素保真）”之间做出明确路由。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>灯塔场景对比显示：120 万 3D Gaussians 在 22 帧留出集上达到 <strong>31.9 dB PSNR</strong>，高于显式网格的 <strong>23.4 dB</strong>（2D 图像/视频亦可用 73,569 / 12,000 笔触拟合），但图元在重打光与显式运动控制上严重受限。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>在任务 Spec 中显式声明 <code class="mono">representation_mode ∈ {explicit_mesh, hybrid_asset_mesh, primitive_splat}</code>，并校验所选表示是否满足任务的 Relight / Move / Recolor 能力矩阵。</p>
+            <code class="metric-formula">Route_Valid = (need_relight ∨ need_articulation) ⇒ (mode ∈ {explicit_mesh, hybrid_asset_mesh})</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>3D 商业广告强制 explicit/hybrid mesh</span>
+            <span><strong>落地模块：</strong><code class="mono">commercial_spec.py</code></span>
+          </div>
+        </article>
+
+        <!-- M05 -->
+        <article class="metric-card" id="card-M05" data-pillar="P2" data-priority="P0" data-method="vlm" data-search="M05 原子动作与脚本节拍完成率 Atomic Action Script-Beat Recall Last Train 6/6 10/10 Paper boat Iced tea Red fox">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M05</span><span class="metric-title">原子动作与脚本节拍完成率</span></div>
+              <div class="metric-en">Atomic Action &amp; Script-Beat Recall · Pillar 2</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p0">P0 核心门禁</span>
+              <span class="badge badge-vlm">VLM/混合评估</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>LLM 相对 Diffusion 最显著的代差优势之一：无论指令包含多少个连贯动作、产品功能演示或分镜剧本，代码均可确保每个节拍准确执行且不凭空幻觉多余元素。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>短提示词 3 项（纸船翻落排水口、冰茶 <strong>3/3</strong> 细节、红狐 <strong>4/4</strong> 动作）全中；《Last Train》6 镜头 45s 剧本 Fable 写实/动漫版均完成 <strong>6/6 (100%)</strong>（MiniMax H3 仅 <strong>2/6</strong>，出现第二个老人且漏掉递橘子）；Action Following 完成 <strong>10/10</strong>（H3 仅 5/10 准时）。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>将 <code class="mono">plan.json</code> 拆分为原子可检节拍 <code class="mono">(shot_id, object, action, end_state)</code>，以 Blender 场景状态断言 + Vision Critic 逐条二值核验：</p>
+            <code class="metric-formula">Beat_Recall = N_verified_beats / N_requested_beats ;  Hallucination_Count = N_unrequested_objects</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>Beat_Recall == 100%，Hallucination == 0</span>
+            <span><strong>落地模块：</strong><code class="mono">plan.json</code> + <code class="mono">critic_tools.py</code></span>
+          </div>
+        </article>
+
+        <!-- M06 -->
+        <article class="metric-card" id="card-M06" data-pillar="P2" data-priority="P0" data-method="prog" data-search="M06 帧级事件与剪辑切点时序精度 Frame-Level Event Cut Timing Error 1-2 frames SuperTux 63/64 Sintel 牛顿摆">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M06</span><span class="metric-title">帧级事件与剪辑切点时序精度</span></div>
+              <div class="metric-en">Frame-Level Event &amp; Cut Timing Error · Pillar 2</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p0">P0 核心门禁</span>
+              <span class="badge badge-prog">Blender/程序自动测量</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>衡量镜头切换、产品动作起止与关键交互事件是否精准落在预定帧位，确保广告卡点、BGM 节拍与多镜叙事节奏完全受控。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>Action Following 中 <strong>14</strong> 个关键事件全部落在 <strong>1–2 帧</strong>误差内；SuperTux 重建复现 <strong>63/64</strong> 游戏事件且误差 <strong>≤ ±1 帧</strong>；SuperTuxKart <strong>6/6</strong> 加速道具拾取 ≤ 1 帧；Sintel 预告片重剪辑实现<strong>帧级切点精度</strong>；牛顿摆碰撞达<strong>亚帧精度</strong>。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>直接读取 Blender F-Curve 关键帧、相机切换 <code class="mono">timeline_markers</code> 与事件触发帧，计算与脚本计划帧的绝对偏差：</p>
+            <code class="metric-formula">Timing_Err_Frames = max_i |f_actual(e_i) - f_planned(e_i)|</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>关键事件 ≤ 1–2 frames，剪辑切点 == 0 frames</span>
+            <span><strong>落地模块：</strong><code class="mono">blender_runner.py</code></span>
+          </div>
+        </article>
+
+        <!-- M07 -->
+        <article class="metric-card" id="card-M07" data-pillar="P2" data-priority="P1" data-method="prog" data-search="M07 速度曲线与运动节奏相关性 Velocity Profile Pacing Correlation SuperTuxKart 0.97">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M07</span><span class="metric-title">速度曲线与运动节奏相关性</span></div>
+              <div class="metric-en">Velocity Profile &amp; Pacing Correlation · Pillar 2</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p1">P1 进阶质量</span>
+              <span class="badge badge-prog">Blender/程序自动测量</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>将“是否有运动”升级为“运动节奏是否匹配目标加减速曲线”，避免代码动画常见的机械匀速僵硬感或中段死停。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>在 3D SuperTuxKart 16 秒重建实验中，Fable 生成的卡丁车加减速曲线与参考视频的 Pearson 速度相关系数高达 <strong>r = 0.97</strong>（1.0 为完全一致）。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>逐帧提取相机与主产品线速度 <code class="mono">v(t)</code> / 角速度 <code class="mono">ω(t)</code>，与目标 <code class="mono">motion_pacing</code> 缓动模板（或参考速度曲线）求相关系数并检测死停帧占比：</p>
+            <code class="metric-formula">r_vel = corr(v_actual(1..T), v_target(1..T)) ;  Dead_Frame_Ratio = N(|v| &lt; ε) / T</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>参考跟随 r ≥ 0.90；商业镜头平滑缓动无死停</span>
+            <span><strong>落地模块：</strong><code class="mono">MotionSpec.motion_pacing</code> + <code class="mono">blender_runner.py</code></span>
+          </div>
+        </article>
+
+        <!-- M08 -->
+        <article class="metric-card" id="card-M08" data-pillar="P3" data-priority="P0" data-method="prog" data-search="M08 跨镜头空间与物体状态持久性 Spatial Object State Persistence SSIM 0.86 0.26 0.55 Last Train 7.8 8.3">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M08</span><span class="metric-title">跨镜头空间与物体状态持久性</span></div>
+              <div class="metric-en">Spatial &amp; Object State Persistence · Pillar 3</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p0">P0 核心门禁</span>
+              <span class="badge badge-prog">Blender/程序 + SSIM</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>保证产品外观、配色、Logo、道具位置与场景陈设在多镜头切换与镜头回访中 100% 持久一致，这是品牌商业视频不可妥协的底线。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>Spatial Consistency（移动木箱再返回原位）测试中，Fable 回归帧 <strong>SSIM = 0.86</strong> 且木箱位置精确保留；MiniMax H3 Seed A 仅 <strong>0.26</strong>（位置跑偏），Seed B <strong>0.55</strong>（木箱未放下）。《Last Train》6 镜头盲评一致性 Fable <strong>7.8 / 8.3</strong> vs H3 <strong>4.3</strong>。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>(a) 跨镜头静态物体 UUID/材质/位姿漂移断言；(b) 同机位回访帧或静止背景掩码计算 SSIM；(c) VLM 跨帧品牌/外观一致性盲评：</p>
+            <code class="metric-formula">State_Drift = sum_{o ∈ static} ||M_o(shot_b) - M_o(shot_a)||_F ;  SSIM_revisit ≥ 0.85</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>静态状态漂移 == 0，回访 SSIM ≥ 0.85，一致性 ≥ 8/10</span>
+            <span><strong>落地模块：</strong><code class="mono">blender_runner.py</code> + <code class="mono">critic_tools.py</code></span>
+          </div>
+        </article>
+
+        <!-- M09 -->
+        <article class="metric-card" id="card-M09" data-pillar="P3" data-priority="P1" data-method="prog" data-search="M09 多视角物理与几何一致性 Multi-View Physical Invariance Catapult 投石机 3 cameras">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M09</span><span class="metric-title">多视角物理与几何一致性</span></div>
+              <div class="metric-en">Multi-View Physical Invariance · Pillar 3</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p1">P1 进阶质量</span>
+              <span class="badge badge-prog">Blender/程序自动测量</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>当商业片需要多机位切镜（如全景+微距特写）或多比例同源交付（16:9 横屏 + 9:16 竖屏）时，保证同一物理/机械事件在所有视角下完全一致。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>投石机击垮 20 块木塔的 3 视角测试中，Fable 基于单一共享物理仿真渲染 3 个机位，坍塌轨迹与最终木块位置 <strong>100% 一致</strong>；MiniMax H3 每个机位都生成了截然不同的坍塌结果。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>强制单一 <code class="mono">final.blend</code> 真源与确定性物理烘焙（固定随机种子），校验切换不同 Active Camera 时同一帧的物体世界矩阵完全不变：</p>
+            <code class="metric-formula">MV_Delta = max_{c1, c2, t, obj} ||M_world(obj, t | c1) - M_world(obj, t | c2)|| == 0.0</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>跨视角场景状态差异 == 0.0</span>
+            <span><strong>落地模块：</strong>多机位 / 多比例导出管线</span>
+          </div>
+        </article>
+
+        <!-- M10 -->
+        <article class="metric-card" id="card-M10" data-pillar="P4" data-priority="P0" data-method="prog" data-search="M10 接触贴合与防滑步漂浮精度 Contact Placement Sliding Precision 0.001 cm 0.0005 cm 6/6 steps 4.1 px">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M10</span><span class="metric-title">接触贴合与防滑步/漂浮精度</span></div>
+              <div class="metric-en">Contact Placement &amp; Sliding Precision · Pillar 4</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p0">P0 核心门禁</span>
+              <span class="badge badge-prog">Blender/程序自动测量</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>根治 3D 代码生成中最常见的“产品悬空漂浮、陷入展台、旋转底座打滑”等低级 CG 破绽，用精确几何接触建立商业级真实感。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>Motion Control 骑士训练场测试（行走、奔跑、6 级石阶、斜坡）中，Fable 支撑脚滑步控制在 <strong>&lt; 0.001 cm</strong>（图注实测最大 <strong>0.0005 cm</strong>），且 <strong>6/6</strong> 石阶踩踏零失误；SuperTux 2D 角色定位误差仅 <strong>4.1 px</strong>（角色宽度的 14%）。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>在 Blender 中针对支撑接触对（产品底座 vs 展台、瓶盖归位 vs 瓶肩）测量静态接触期的切向滑移与法向贴合间隙：</p>
+            <code class="metric-formula">Slip_xy = max_t ||p_xy(t+1) - p_xy(t)|| ;  Gap_z = |z_min(obj) - z_surface|</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>切向滑移 &lt; 0.1 mm，法向贴合误差 &lt; 0.5 mm</span>
+            <span><strong>落地模块：</strong><code class="mono">blender_runner.py</code> L2 门禁</span>
+          </div>
+        </article>
+
+        <!-- M11 -->
+        <article class="metric-card" id="card-M11" data-pillar="P4" data-priority="P0" data-method="prog" data-search="M11 网格穿模次数与最小安全间隙 Mesh Interpenetration Min Clearance BVH 21 0 3 cm Wushu">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M11</span><span class="metric-title">网格穿模次数与最小安全间隙</span></div>
+              <div class="metric-en">Mesh Interpenetration &amp; Min Clearance · Pillar 4</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p0">P0 核心门禁</span>
+              <span class="badge badge-prog">Blender/程序自动测量</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>在机械拆解、开盖动画、多部件组装中，用确定性 3D 网格碰撞检测替代 VLM 肉眼抽查，100% 捕获穿模与打架问题。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>在武术长棍例程中，Fable 引入关节与网格级碰撞检查，将深度超过 1 cm 的身体穿模次数从 <strong>21 次降至 0 次</strong>，并强制长棍与头部保持 <strong>≥ 3 cm</strong> 安全间隙。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>在采样关键帧上用 Blender <code class="mono">mathutils.bvhtree.BVHTree.FromObject()</code> 对非绑定独立刚体部件对执行两两重叠与最近点距离查询：</p>
+            <code class="metric-formula">Penetrations = count(BVH_overlap(A, B) &gt; 0) ;  Min_Clearance = min_{t, A≠B} dist(BVH_A, BVH_B)</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>非预期穿模 == 0，运动部件最小间隙 ≥ 1–2 mm</span>
+            <span><strong>落地模块：</strong><code class="mono">blender_runner.py</code>（P0 最高优新增）</span>
+          </div>
+        </article>
+
+        <!-- M12 -->
+        <article class="metric-card" id="card-M12" data-pillar="P4" data-priority="P1" data-method="prog" data-search="M12 运动学峰值角速度与加速度平滑边界 Kinematic Velocity Jerk Bound 5,399 913 deg/s">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M12</span><span class="metric-title">运动学峰值角速度与平滑边界</span></div>
+              <div class="metric-en">Kinematic Velocity &amp; Jerk Bound · Pillar 4</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p1">P1 进阶质量</span>
+              <span class="badge badge-prog">Blender/程序自动测量</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>约束相机运镜与产品机械部件的瞬时速度、角速度与加加速度（Jerk），消除欧拉角万向锁翻转、单帧瞬移和晕眩级甩镜。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>武术例程中，结合轻量运动先验与关节速度约束，将异常的肩部峰值角速度从 <strong>5,399°/s</strong> 压降至合理的 <strong>913°/s</strong>，显著提升动作物理可信度。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>对逐帧四元数朝向与世界坐标做有限差分，计算连续非切镜帧间的最大角速度与加速度跳变：</p>
+            <code class="metric-formula">ω_max = max_t (2·arccos(|q_t · q_{t-1}|) · fps) ;  Jerk_max = max_t ||Δ³p_t|| · fps³</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>常规商业运镜 ≤ 90°/s（急推 ≤ 180°/s），0 瞬移</span>
+            <span><strong>落地模块：</strong><code class="mono">blender_runner.py</code> <code class="mono">motion_sanity</code> 升级</span>
+          </div>
+        </article>
+
+        <!-- M13 -->
+        <article class="metric-card" id="card-M13" data-pillar="P4" data-priority="P1" data-method="ast" data-search="M13 参数化动力学简约度与反事实可编辑性 Parametric Parsimony Counterfactual Editability Newton 6 8/8">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M13</span><span class="metric-title">参数化动力学简约度与反事实可编辑性</span></div>
+              <div class="metric-en">Parametric Parsimony &amp; Counterfactual Editability · Pillar 4</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p1">P1 进阶质量</span>
+              <span class="badge badge-ast">AST/扰动测试</span>
+              <span class="badge badge-upgrade">待增强</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>用极少的高层语义物理/动画参数驱动整个动态系统，而非写死逐帧硬编码坐标，从而支持客户“一键改高度/改配色/改节奏”的反事实快速交付。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>牛顿摆仅用 <strong>6 个数值参数</strong>拟合前 4 秒，便精准预测了后 4 秒全部 <strong>8/8</strong> 次碰撞；且直接修改参数即可生成 2 球/3 球碰撞、风向逆转、浪高翻倍等全新物理视频。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>检查动态脚本是否暴露高层语义参数，并对 1 个核心参数执行自动化反事实扰动（如 <code class="mono">LIFT_HEIGHT *= 1.4</code>），验证零报错重渲染与低代码改动率：</p>
+            <code class="metric-formula">CF_Pass = (Render_Success(θ + δθ) == True) ∧ (diff_ratio ≤ 0.15) ∧ (Expected_Delta_Observed)</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>反事实编辑通过率 100%，diff_ratio ≤ 0.15</span>
+            <span><strong>落地模块：</strong>Track C (<code class="mono">incremental_edit</code>)</span>
+          </div>
+        </article>
+
+        <!-- M14 -->
+        <article class="metric-card" id="card-M14" data-pillar="P5" data-priority="P1" data-method="ast" data-search="M14 代码可调数值参数密度 Exposed Adjustable Numeric Parameter Density 1,700 1,070 1,080 Ballet">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M14</span><span class="metric-title">代码可调数值参数密度</span></div>
+              <div class="metric-en">Exposed Adjustable Numeric Parameter Density · Pillar 5</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p1">P1 进阶质量</span>
+              <span class="badge badge-ast">Python AST 静态分析</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>代码结构越参数化，后续闭环精修就越可控。把尺寸、粗糙度、光强、帧位集中抽离为命名参数，可大幅降低 Agent 局部 Patch 时的误伤率。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>芭蕾编舞三模型对比中，Fable 5.2 在最终代码中暴露了 <strong>1,700</strong> 个可调数值参数（两轮 1,246 / 2,153），远超 Fable 5.1（<strong>1,070</strong>）与 Opus 5.5（<strong>1,080</strong>），使其精修过程更具结构性。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>使用 Python <code class="mono">ast</code> 解析 <code class="mono">scene.py</code>，统计集中配置字典/顶层常量/具名参数中的数值个数与散落魔法数字之比：</p>
+            <code class="metric-formula">Named_Param_Ratio = N_named_numeric_params / (N_named_numeric_params + N_magic_literals)</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>强制顶层 SCENE_PARAMS，命名参数占比 ≥ 70%</span>
+            <span><strong>落地模块：</strong>Generator Prompt + L1 AST 检查</span>
+          </div>
+        </article>
+
+        <!-- M15 -->
+        <article class="metric-card" id="card-M15" data-pillar="P5" data-priority="P0" data-method="prog" data-search="M15 迭代修改的同测回归复检率 Regression Re-Check Rate 8.5% 1.5% patch">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M15</span><span class="metric-title">迭代修改的同测回归复检率</span></div>
+              <div class="metric-en">Regression Re-Check Rate · Pillar 5</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p0">P0 核心门禁</span>
+              <span class="badge badge-prog">流水线门禁统计</span>
+              <span class="badge badge-upgrade">待增强</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>防止 Agent 在修复问题 B 时把原本已经通过的构图/材质/曝光 A 改坏。将 Fable 5.2 自发的复检习惯固化为系统级 100% 强制回归门禁。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>在相同简报下，Fable 5.2 有 <strong>8.5%</strong>（9% / 8%）的代码改动会使用此前跑过的同一测试进行复检，而 Fable 5.1 与 Opus 5.5 均只有 <strong>1.5%</strong>，这是 Fable 5.2 迭代稳健性的关键机制。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>在每次 <code class="mono">patch_job_script</code> 后自动重跑全量 L1/L2/Spec Gate，追踪已通过项的复检覆盖率与退化率：</p>
+            <code class="metric-formula">ReCheck_Rate = N_patches_reverified / N_patches ;  Reg_Fail = N_previously_passed_now_failed / N_passed</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>系统强制 ReCheck_Rate == 100%，Reg_Fail == 0%</span>
+            <span><strong>落地模块：</strong><code class="mono">patch_job_script</code> 自动回滚门禁</span>
+          </div>
+        </article>
+
+        <!-- M16 -->
+        <article class="metric-card" id="card-M16" data-pillar="P5" data-priority="P2" data-method="ast" data-search="M16 精修调参中位步长 Median Parameter Tuning Step Size 17% 16% 25% diff_ratio">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M16</span><span class="metric-title">精修调参中位步长</span></div>
+              <div class="metric-en">Median Parameter Tuning Step Size · Pillar 5</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p2">P2 效率治理</span>
+              <span class="badge badge-ast">AST Diff 分析</span>
+              <span class="badge badge-upgrade">待增强</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>监控闭环精修时数值改动的精细度，避免模型在收到 Critic 反馈后把灯光强度、镜头焦距或位移幅度暴力翻倍/清零，引发多轮来回震荡。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>在前半程调优中，Fable 5.2 的中位参数调整步长为 <strong>17%</strong>（两轮均为 17%），Fable 5.1 为 <strong>16%</strong>，显著比 Opus 5.5 的粗放步长 <strong>25%</strong>（29% / 20%）更细腻收敛。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>对相邻修订版 <code class="mono">rev_k → rev_{k+1}</code> 的 AST 同名数值常量计算相对改动幅度的中位数，并结合行级 <code class="mono">diff_ratio</code>：</p>
+            <code class="metric-formula">Median_Step = median_i (|v_new,i - v_old,i| / max(|v_old,i|, ε)) × 100%</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>精修轮（Round ≥ 2）10%–25%，diff_ratio ≤ 0.40</span>
+            <span><strong>落地模块：</strong>L2 <code class="mono">diff.patch</code> / L4 遥测</span>
+          </div>
+        </article>
+
+        <!-- M17 -->
+        <article class="metric-card" id="card-M17" data-pillar="P5" data-priority="P0" data-method="vlm" data-search="M17 测试时扩展边际收益与早停饱和点 Test-Time Scaling ROI Saturation $29 $42 $44 $83 $872">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M17</span><span class="metric-title">测试时扩展边际收益与早停饱和点</span></div>
+              <div class="metric-en">Test-Time Scaling ROI &amp; Saturation Trigger · Pillar 5</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p0">P0 核心门禁</span>
+              <span class="badge badge-vlm">成本-质量闭环监控</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>原文最深刻的工程洞见：<strong>成本不取决于场景复杂度，而取决于可参数化程度</strong>。必须用边际收益门禁及时止损，把“视觉先验平台期”的任务尽早交给 Cycles 或 Diffusion。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>高参数化任务极快收敛：场景相机 <strong>$28→$29</strong>、材质光照 <strong>$35→$42</strong>、游戏生成 <strong>$44</strong>、牛顿摆 3 轮 <strong>$25→$53→$83</strong> 得分 <strong>6.25→7.75→8.75</strong> 全面超越扩散（5.25–5.5）；反观强视觉先验的未见人脸 3D 头，耗费 <strong>≥$872</strong> 跑 10 轮仍卡在 <strong>5.25</strong>（扩散 7.25–8.0）。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>记录每轮成本与得分，并对 Critic 剩余扣分项打标（<code class="mono">structural_code</code> vs <code class="mono">visual_prior_only</code>），触发自动早停与下游路由：</p>
+            <code class="metric-formula">ROI_r = (Score_r - Score_{r-1}) / ΔCost_r ;  EarlyStop = (L2_Pass ∧ ΔScore &lt; 0.25) ∨ (Remaining == visual_prior_only)</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>连续 2 轮 ΔScore &lt; 0.25 或仅剩视觉先验缺陷即早停</span>
+            <span><strong>落地模块：</strong>L4 调度器 + <code class="mono">critic_tools.py</code></span>
+          </div>
+        </article>
+
+        <!-- M18 -->
+        <article class="metric-card" id="card-M18" data-pillar="P6" data-priority="P1" data-method="vlm" data-search="M18 技能复用加速比与下游引导纯净度 Skill Reuse Speedup Downstream Guide Fidelity 11 h 4 minutes Apollo 11 H3">
+          <div class="metric-head">
+            <div>
+              <div><span class="metric-id">M18</span><span class="metric-title">技能复用加速比与下游引导纯净度</span></div>
+              <div class="metric-en">Skill Reuse Speedup &amp; Clean Downstream Guide Fidelity · Pillar 6</div>
+            </div>
+            <div class="metric-badges">
+              <span class="badge badge-p1">P1 进阶质量</span>
+              <span class="badge badge-vlm">工程效能 + 跨阶段验真</span>
+              <span class="badge badge-new">建议新增</span>
+            </div>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">核心定义与价值</div>
+            <p>将高频商业模块沉淀为可复用 Skill 以指数级摊薄成本；同时保障导入的真实 CAD/档案零畸变，并确保输出给 Cycles / Seedance 的结构引导纯净无错。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">原文实验依据与基准数据</div>
+            <p>武术动作封装为 Reusable Skill 后，生成时间从<strong>数小时（人体运动均值 11 h）降至 ~4 分钟</strong>并复用到慢跑/拳击/烹饪舞；Apollo 11 跨 6 卷 ~3 小时 NASA 档案编排 45 镜头；灰模引导 MiniMax H3 恢复丢失动作，但原文警示<strong>代码几何误差会直接传播至下游扩散视频</strong>；双向反馈（扩散第 1 轮反哺代码第 2 轮材质）可兼得结构与质感。</p>
+          </div>
+          <div class="metric-block">
+            <div class="metric-block-title">量化公式与衡量方法</div>
+            <p>追踪冷启动 vs 技能复用耗时比、外部资产保真率，并在移交下游前强制执行零缺陷结构门禁：</p>
+            <code class="metric-formula">Speedup = T_cold / T_skill ;  Guide_Purity = (cycles_ready ∧ i2v_ready ∧ Penetrations == 0 ∧ Asset_Intact)</code>
+          </div>
+          <div class="metric-foot">
+            <span><strong>推荐阈值：</strong>复用提速 ≥ 5×–10×，外部资产保真 100%，0 几何缺陷移交</span>
+            <span><strong>落地模块：</strong>商业 Skill 模板库 + Cycles/I2V 移交门禁</span>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- Section 4: Test-Time Scaling & Cost ROI -->
+    <section id="scaling">
+      <div class="section-header">
+        <div class="section-kicker">Section 04 · Efficiency &amp; Test-Time Scaling</div>
+        <h2>测试时扩展效率与成本-收益可视化</h2>
+        <p class="section-desc">
+          原文详细记录了 14 类任务的初始成本与总成本，以及多轮迭代的盲评质量曲线。这两张图直接决定了 Code2Video 流水线应该把算力投在哪里、何时必须早停。
+        </p>
+      </div>
+
+      <div class="chart-grid">
+        <!-- SVG Chart 2: Task Cost Comparison -->
+        <div class="chart-card">
+          <h3>各任务总成本对比（可参数化结构任务 vs. 强视觉先验任务）</h3>
+          <svg viewBox="0 0 540 360" role="img" aria-label="各任务总成本对比柱状图">
+            <g stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3 3">
+              <line x1="175" y1="22" x2="175" y2="320" />
+              <line x1="255" y1="22" x2="255" y2="320" />
+              <line x1="335" y1="22" x2="335" y2="320" />
+              <line x1="415" y1="22" x2="415" y2="320" />
+              <line x1="495" y1="22" x2="495" y2="320" />
+            </g>
+            <g fill="currentColor" fill-opacity="0.6" font-size="11" text-anchor="middle">
+              <text x="175" y="338">$0</text>
+              <text x="255" y="338">$225</text>
+              <text x="335" y="338">$450</text>
+              <text x="415" y="338">$675</text>
+              <text x="495" y="338">$900</text>
+            </g>
+            <g font-size="11" fill="currentColor">
+              <rect x="175" y="2" width="10" height="10" rx="2" fill="#059669" />
+              <text x="190" y="11">高 ROI 结构/参数化任务 ($20–$83)</text>
+              <rect x="375" y="2" width="10" height="10" rx="2" fill="#e11d48" />
+              <text x="390" y="11">视觉先验瓶颈 ($266–$853+)</text>
+            </g>
+            <!-- Scale: 320px = $900 => 0.3555 px/$ -->
+            <g font-size="11.5" fill="currentColor">
+              <text x="167" y="42" text-anchor="end">场景与相机重建 (1.9h)</text>
+              <rect x="175" y="30" width="11" height="16" rx="3" fill="#059669" />
+              <text x="192" y="42" font-weight="700">$29 (首轮 $28)</text>
+
+              <text x="167" y="70" text-anchor="end">材质与光照重建 (2.4h)</text>
+              <rect x="175" y="58" width="15" height="16" rx="3" fill="#059669" />
+              <text x="196" y="70" font-weight="700">$42 (首轮 $35)</text>
+
+              <text x="167" y="98" text-anchor="end">交互游戏生成 (1.8h)</text>
+              <rect x="175" y="86" width="16" height="16" rx="3" fill="#059669" />
+              <text x="197" y="98" font-weight="700">$44 (首轮即成)</text>
+
+              <text x="167" y="126" text-anchor="end">Text-to-Video (4.9h)</text>
+              <rect x="175" y="114" width="27" height="16" rx="3" fill="#059669" />
+              <text x="208" y="126" font-weight="700">$76 (首轮 $23)</text>
+
+              <text x="167" y="154" text-anchor="end">刚体物理仿真 (5.2h)</text>
+              <rect x="175" y="142" width="30" height="16" rx="3" fill="#059669" />
+              <text x="211" y="154" font-weight="700">$83 (首轮 $25)</text>
+
+              <text x="167" y="182" text-anchor="end">面部表情重建 (6.4h)</text>
+              <rect x="175" y="170" width="33" height="16" rx="3" fill="#d97706" />
+              <text x="214" y="182" font-weight="700">≥$93 (首轮 $29)</text>
+
+              <text x="167" y="210" text-anchor="end">游戏规则重建 (6.6h)</text>
+              <rect x="175" y="198" width="82" height="16" rx="3" fill="#d97706" />
+              <text x="263" y="210" font-weight="700">$230 (×10 轮)</text>
+
+              <text x="167" y="238" text-anchor="end">人体复杂动作 (11h)</text>
+              <rect x="175" y="226" width="95" height="16" rx="3" fill="#e11d48" />
+              <text x="276" y="238" font-weight="700">$266 (Skill 复用降至 4m)</text>
+
+              <text x="167" y="266" text-anchor="end">单图 I2V 未见视角 (19h)</text>
+              <rect x="175" y="254" width="239" height="16" rx="3" fill="#e11d48" />
+              <text x="420" y="266" font-weight="700">$672 (×24 轮)</text>
+
+              <text x="167" y="294" text-anchor="end">全写实剧本电影 (48h)</text>
+              <rect x="175" y="282" width="303" height="16" rx="3" fill="#e11d48" />
+              <text x="484" y="294" font-weight="700" text-anchor="end" fill="#ffffff">≥$853</text>
+            </g>
+          </svg>
+          <div class="chart-caption">
+            关键结论：生成一个完整交互游戏（$44）甚至比用代码精修一张写实人脸（≥$93）或未见视角（$672）便宜数倍至十几倍。产品商业广告属于高参数化结构任务，位于绿色高 ROI 区间。
+          </div>
+        </div>
+
+        <!-- SVG Chart 3: Test-Time Scaling Curves -->
+        <div class="chart-card">
+          <h3>测试时扩展曲线：可参数化物理 vs. 未观测视觉先验</h3>
+          <svg viewBox="0 0 540 360" role="img" aria-label="测试时扩展收益曲线图">
+            <!-- Plot area: x in [55, 505] ($0..$900 => 0.5 px/$), y in [305, 35] (0..10 => 27 px/pt) -->
+            <g stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="3 3">
+              <line x1="55" y1="305" x2="505" y2="305" />
+              <line x1="55" y1="251" x2="505" y2="251" />
+              <line x1="55" y1="197" x2="505" y2="197" />
+              <line x1="55" y1="143" x2="505" y2="143" />
+              <line x1="55" y1="89" x2="505" y2="89" />
+              <line x1="55" y1="35" x2="505" y2="35" />
+            </g>
+            <!-- Y axis labels -->
+            <g fill="currentColor" fill-opacity="0.65" font-size="11" text-anchor="end">
+              <text x="47" y="309">0</text>
+              <text x="47" y="255">2</text>
+              <text x="47" y="201">4</text>
+              <text x="47" y="147">6 (CG)</text>
+              <text x="47" y="93">8 (接近)</text>
+              <text x="47" y="39">10</text>
+            </g>
+            <!-- X axis labels -->
+            <g fill="currentColor" fill-opacity="0.65" font-size="11" text-anchor="middle">
+              <text x="55" y="326">$0</text>
+              <text x="155" y="326">$200</text>
+              <text x="255" y="326">$400</text>
+              <text x="355" y="326">$600</text>
+              <text x="455" y="326">$800</text>
+              <text x="505" y="326">$900</text>
+            </g>
+            <!-- Diffusion baselines -->
+            <!-- Diffusion Newton's cradle mean 5.38 => y = 305 - 5.38*27 = 159.7 -->
+            <line x1="55" y1="160" x2="505" y2="160" stroke="#059669" stroke-width="1.6" stroke-dasharray="6 4" stroke-opacity="0.7" />
+            <text x="500" y="154" fill="#059669" font-size="11" text-anchor="end">Diffusion (牛顿摆均值 5.38)</text>
+
+            <!-- Diffusion Unseen face 3D head 7.25 => y = 305 - 7.25*27 = 109.25 -->
+            <line x1="55" y1="109" x2="505" y2="109" stroke="#e11d48" stroke-width="1.6" stroke-dasharray="6 4" stroke-opacity="0.75" />
+            <text x="500" y="103" fill="#e11d48" font-size="11" text-anchor="end">Diffusion (未见人脸 Qwen-Image-Edit 7.25)</text>
+
+            <!-- Newton's cradle curve: ($25,6.25)->(67.5,136.25), ($53,7.75)->(81.5,95.75), ($83,8.75)->(96.5,68.75) -->
+            <polyline fill="none" stroke="#059669" stroke-width="3" points="55,305 67.5,136 81.5,96 96.5,69" />
+            <circle cx="67.5" cy="136" r="4.5" fill="#059669" />
+            <circle cx="81.5" cy="96" r="4.5" fill="#059669" />
+            <circle cx="96.5" cy="69" r="5" fill="#059669" />
+            <text x="106" y="66" fill="#059669" font-size="11.5" font-weight="700">牛顿摆 R3: $83 → 8.75 分 (完胜扩散)</text>
+
+            <!-- Unseen face 3D head curve: ($347,4.25)->(228.5,190), ($425,4.5)->(267.5,183.5), ($440,4.25)->(275,190), ($550,4.75)->(330,176.7), ($662,5.0)->(386,170), ($767,5.25)->(438.5,163.2), ($872,5.25)->(491,163.2) -->
+            <polyline fill="none" stroke="#e11d48" stroke-width="2.8" points="55,305 228.5,190 267.5,184 275,190 330,177 386,170 438.5,163 491,163" />
+            <circle cx="228.5" cy="190" r="4" fill="#e11d48" />
+            <circle cx="330" cy="177" r="4" fill="#e11d48" />
+            <circle cx="438.5" cy="163" r="4" fill="#e11d48" />
+            <circle cx="491" cy="163" r="5" fill="#e11d48" />
+            <text x="488" y="182" fill="#e11d48" font-size="11.5" font-weight="700" text-anchor="end">未见人脸 3D Head R10: ≥$872 → 仅 5.25 分</text>
+
+            <!-- Legend -->
+            <g font-size="11" fill="currentColor">
+              <text x="280" y="352" text-anchor="middle">累计测试时算力成本（USD） · 纵轴：Claude &amp; Astra 盲评均值 (0–10)</text>
+            </g>
+          </svg>
+          <div class="chart-caption">
+            数据来源：NVlabs 原文"The ratings behind the curves"真实逐轮评分表。结构可测量误差在前 2–3 轮陡峭拉升；视觉先验误差即使烧钱 10 倍依然陷入平缓平台期。
+          </div>
+        </div>
+      </div>
+
+      <div class="callout">
+        <h4>Code2Video 成本控制黄金法则（直接指导 L4 闭环调度）</h4>
+        <p>
+          <strong>1. 把 LLM 轮次 100% 集中在结构可测量指标上</strong>（相机轨迹、比例深度、零穿模、贴合防滑步、节拍时序、PBR 分层）；<br />
+          <strong>2. 一旦 L2 客观门禁全过，且 Critic 剩余扣分项属于“视觉先验类”</strong>（如极细微焦散、水珠质感、写实皮肤/织物）或连续 2 轮 <code class="mono">ΔScore &lt; 0.25</code>，立刻触发早停并将 <code class="mono">final.blend</code> / 关键帧移交 <strong>Colab Cycles 路径追踪</strong> 或 <strong>Seedance I2V</strong>；<br />
+          <strong>3. 用 Skill 模板库沉淀高频商业动作与布光</strong>，将“每单从零调试”转为“分钟级复用”。
+        </p>
+      </div>
+    </section>
+
+    <!-- Section 5: Roadmap & Copyable Config -->
+    <section id="roadmap">
+      <div class="section-header">
+        <div class="section-kicker">Section 05 · Optimization Roadmap</div>
+        <h2>针对 <code class="mono">ads_3d_benchmark_code2video</code> 的优化落地路线图</h2>
+        <p class="section-desc">
+          将 18 项指标与现有 L1–L4 Benchmark 架构（<code class="mono">blender_runner.py</code>、<code class="mono">commercial_spec.py</code>、<code class="mono">critic_tools.py</code>、<code class="mono">benchmarks/runner.py</code>）对标，按投入产出比排序给出清晰迭代清单与可直接导入的参数配置。
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>实施阶段</th>
+              <th>对应 Metrics</th>
+              <th>现状诊断（现有系统）</th>
+              <th>具体工程改造方案</th>
+              <th>预期优化收益</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="badge badge-p0">Phase 1 · 立即落地</span><br /><small>L2 确定性几何/接触门禁</small></td>
+              <td class="mono"><strong>M11, M10, M01, M06</strong></td>
+              <td>已有 <code class="mono">scale_sanity</code>、<code class="mono">motion_sanity</code>（二值位移）、<code class="mono">framing_sanity</code>，尚缺穿模、接触漂浮与帧级时序检测。</td>
+              <td>在 <code class="mono">blender_runner.py</code> 新增 BVH 两两穿模与间隙检查（M11）、底座/桌面贴合与滑移检查（M10）、相机轨迹误差与 <code class="mono">plan.json</code> 关键帧对齐校验（M01/M06）。</td>
+              <td>用 0 Token 成本 100% 拦截穿模、悬浮、错帧等高频低级 CG 瑕疵，显著减少无效 Critic 轮次。</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-p0">Phase 2 · 立即落地</span><br /><small>L4 闭环治理与早停分流</small></td>
+              <td class="mono"><strong>M15, M17, M14, M16</strong></td>
+              <td>已有 <code class="mono">DEFAULT_MAX_CRITIC_ROUNDS = 3</code> 与 Track C <code class="mono">diff_ratio</code>，尚未区分结构缺陷 vs 视觉先验，也无 AST 参数化与自动回归回滚。</td>
+              <td>① 在 <code class="mono">patch_job_script</code> 后强制 100% 重跑 L1/L2/Spec Gate，退化则自动回滚（M15）；② 要求 <code class="mono">scene.py</code> 顶层声明 <code class="mono">SCENE_PARAMS</code> 并监控调参中位步长（M14/M16）；③ Critic 输出增加 <code class="mono">defect_class</code>，仅剩视觉先验缺陷时触发早停移交 Cycles/I2V（M17）。</td>
+              <td>杜绝改 A 坏 B 的回归震荡，节省 30%–50% 冗余 LLM 精修算力。</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-p1">Phase 3 · 进阶增强</span><br /><small>多镜头叙事与运动学</small></td>
+              <td class="mono"><strong>M05, M07, M08, M09, M12</strong></td>
+              <td>当前主要围绕单连续镜头与 5×5 BARS 综合评分，多镜头节拍逐条验真与速度平滑边界尚未程序化。</td>
+              <td>在 <code class="mono">plan.json</code> 增加 <code class="mono">verifiable_beats</code> 字段做 100% 节拍验真（M05）；在 <code class="mono">blender_runner.py</code> 增加速度曲线相关性（M07）、角速度/Jerk 上限（M12）及多镜头状态持久性/多机位一致性断言（M08/M09）。</td>
+              <td>支撑更复杂的 4–6 镜头品牌商业大片与 16:9 / 9:16 同源零穿帮交付。</td>
+            </tr>
+            <tr>
+              <td><span class="badge badge-p2">Phase 4 · 效能飞跃</span><br /><small>商业 Skill 库与双向闭环</small></td>
+              <td class="mono"><strong>M18, M13, M04</strong></td>
+              <td>已有 3 套 Brand Presets 与 Colab Cycles 导出，但动作/布光/拆解脚本仍以单次重新生成为主。</td>
+              <td>将高频商业结构（3 点影棚布光、环绕推镜 Rig、磁吸开盖、轴向爆炸图）沉淀为参数化 Skill 库（M18/M13）；探索“Cycles 2 帧快检 / Seedance 预览 → 反哺 Round 2 代码材质”的双向闭环。</td>
+              <td>同品类商业广告生成速度提升 5×–10×，同时保持 100% 反事实参数可编辑性。</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- Copyable JSON Config -->
+      <div class="code-box">
+        <div class="code-box-head">
+          <span class="mono">code2video_optimization_metrics.json — 可直接接入 L1–L4 Benchmark 的核心参数配置</span>
+          <button class="btn btn-primary" id="copyJsonBtn" type="button">一键复制 JSON</button>
+        </div>
+        <pre><code id="jsonConfig">{
+  "schema_version": "llm-code2video-metrics-v1.0",
+  "source_reference": "https://nvlabs.github.io/Sana/Can-LLMs-Replace-Video-Diffusion/",
+  "scope_policy": {
+    "optimize_in_code": [
+      "layered_structure",
+      "prompt_and_script_beats",
+      "frame_level_timing",
+      "spatial_and_multiview_consistency",
+      "kinematics_and_collision_safety",
+      "parameterized_refinement_efficiency",
+      "clean_downstream_guide"
+    ],
+    "delegate_to_downstream_cycles_or_diffusion": [
+      "photorealistic_micro_textures",
+      "human_skin_hair_acting",
+      "breaking_wave_foam_and_cloth_fray",
+      "unobserved_novel_view_hallucination"
+    ]
+  },
+  "core_metrics_gates": {
+    "M01_camera_trajectory_error_pct_max": 2.0,
+    "M01_camera_heading_error_deg_max": 1.5,
+    "M02_geometry_scale_rel_error_pct_max": 5.0,
+    "M02_relative_depth_absrel_pct_max": 6.0,
+    "M03_pbr_material_ratio_min": 0.85,
+    "M03_default_primitive_names_max": 0,
+    "M04_representation_mode": "explicit_mesh_or_hybrid_asset",
+    "M05_atomic_beat_recall_min": 1.0,
+    "M05_unrequested_hallucinated_objects_max": 0,
+    "M06_event_timing_error_frames_max": 2,
+    "M06_cut_timing_error_frames_max": 0,
+    "M07_velocity_curve_corr_min": 0.9,
+    "M08_static_state_drift_max": 0.0,
+    "M08_revisit_spatial_ssim_min": 0.85,
+    "M09_multiview_world_matrix_delta_max": 0.0,
+    "M10_contact_tangential_slip_mm_max": 0.1,
+    "M10_contact_vertical_gap_mm_max": 0.5,
+    "M11_bvh_mesh_penetrations_max": 0,
+    "M11_min_part_clearance_mm_min": 1.0,
+    "M12_camera_angular_vel_deg_s_max": 180.0,
+    "M13_counterfactual_edit_diff_ratio_max": 0.15,
+    "M14_named_numeric_param_ratio_min": 0.7,
+    "M15_patch_regression_recheck_rate_min": 1.0,
+    "M15_regression_failure_rate_max": 0.0,
+    "M16_refinement_median_step_size_pct_range": [10.0, 25.0],
+    "M16_patch_line_diff_ratio_max": 0.4,
+    "M17_early_stop_min_score_delta": 0.25,
+    "M17_early_stop_patience_rounds": 2,
+    "M17_handoff_on_visual_prior_only_defects": true,
+    "M18_skill_reuse_target_speedup_x": 5.0,
+    "M18_external_asset_intact_required": true
+  }
+}</code></pre>
+      </div>
+    </section>
+
+    <footer>
+      <span>基于 NVIDIA NVlabs《Can LLMs Replace Video Diffusion Models?》(2026-12-07) 原文实验数据整理</span>
+      <span>目标项目：<code class="mono">ads_3d_benchmark_code2video</code> · 自包含离线交互报告</span>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const themeBtn = document.getElementById('themeToggle');
+      themeBtn.addEventListener('click', function () {
+        const isDark = root.getAttribute('data-theme') === 'dark';
+        root.setAttribute('data-theme', isDark ? 'light' : 'dark');
+        themeBtn.textContent = isDark ? '切换深色模式' : '切换浅色模式';
+      });
+
+      const state = {
+        pillar: 'ALL',
+        priority: 'ALL',
+        method: 'ALL',
+        query: ''
+      };
+
+      const rows = Array.from(document.querySelectorAll('#metricsSummaryTable tbody tr'));
+      const cards = Array.from(document.querySelectorAll('#metricsCards .metric-card'));
+      const statsEl = document.getElementById('filterStats');
+      const searchInput = document.getElementById('metricSearch');
+
+      function applyFilters() {
+        const q = state.query.trim().toLowerCase();
+        let visibleCount = 0;
+
+        function matches(el) {
+          const p = el.getAttribute('data-pillar');
+          const pr = el.getAttribute('data-priority');
+          const m = el.getAttribute('data-method');
+          const s = (el.getAttribute('data-search') || '').toLowerCase();
+          if (state.pillar !== 'ALL' && p !== state.pillar) return false;
+          if (state.priority !== 'ALL' && pr !== state.priority) return false;
+          if (state.method !== 'ALL' && m !== state.method) return false;
+          if (q && !s.includes(q)) return false;
+          return true;
+        }
+
+        rows.forEach(function (row) {
+          const ok = matches(row);
+          row.classList.toggle('hidden', !ok);
+          if (ok) visibleCount += 1;
+        });
+
+        cards.forEach(function (card) {
+          card.classList.toggle('hidden', !matches(card));
+        });
+
+        statsEl.textContent = '显示 ' + visibleCount + ' / ' + rows.length + ' 项指标';
+      }
+
+      function bindChipGroup(containerId, attrName, stateKey) {
+        const group = document.getElementById(containerId);
+        if (!group) return;
+        const buttons = Array.from(group.querySelectorAll('button.chip'));
+        buttons.forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            buttons.forEach(function (b) { b.classList.remove('active'); });
+            btn.classList.add('active');
+            state[stateKey] = btn.getAttribute(attrName);
+            applyFilters();
+          });
+        });
+      }
+
+      bindChipGroup('pillarFilters', 'data-filter-pillar', 'pillar');
+      bindChipGroup('priorityFilters', 'data-filter-priority', 'priority');
+      bindChipGroup('methodFilters', 'data-filter-method', 'method');
+
+      searchInput.addEventListener('input', function () {
+        state.query = searchInput.value || '';
+        applyFilters();
+      });
+
+      // Clicking a pillar card filters and scrolls to metrics section
+      document.querySelectorAll('.pillar-card[data-jump-pillar]').forEach(function (card) {
+        card.addEventListener('click', function () {
+          const targetPillar = card.getAttribute('data-jump-pillar');
+          const btn = document.querySelector('#pillarFilters button[data-filter-pillar="' + targetPillar + '"]');
+          if (btn) btn.click();
+          document.getElementById('metrics').scrollIntoView({ behavior: 'smooth' });
+        });
+      });
+
+      // Clicking summary table row jumps smoothly to detailed card
+      rows.forEach(function (row) {
+        row.addEventListener('click', function () {
+          const targetId = row.getAttribute('data-target');
+          const el = document.getElementById(targetId);
+          if (el) {
+            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            history.replaceState(null, '', '#' + targetId);
+          }
+        });
+      });
+
+      // Copy JSON button
+      const copyBtn = document.getElementById('copyJsonBtn');
+      copyBtn.addEventListener('click', function () {
+        const text = document.getElementById('jsonConfig').textContent;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(function () {
+            copyBtn.textContent = '已复制 ✓';
+            setTimeout(function () { copyBtn.textContent = '一键复制 JSON'; }, 1800);
+          });
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+          copyBtn.textContent = '已复制 ✓';
+          setTimeout(function () { copyBtn.textContent = '一键复制 JSON'; }, 1800);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
