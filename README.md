@@ -4,7 +4,7 @@ A general-purpose **Product Commercial 3D Pre-vis, Lookdev, Layout & Downstream 
 
 It generates and iteratively refines deterministic 3D product commercials conditioned on **reference images**, **structured shot storyboards**, and optional **external 3D assets**, then verifies both **visual quality** (Reference-Conditioned 5×5 BARS Vision Critic) and **Downstream Readiness** (objective checks for offline Cycles GPU rendering and generative I2V/V2V models such as Seedance).
 
-See [Ads_3D_Code2Video_Benchmark_Design_v1.0.md](Ads_3D_Code2Video_Benchmark_Design_v1.0.md) for the full architecture and scope boundary.
+See [Ads_3D_Code2Video_Benchmark_Design_v1.0.html](Ads_3D_Code2Video_Benchmark_Design_v1.0.html) for the full architecture and scope boundary.
 
 ## Key Capabilities
 

@@ -1,0 +1,1555 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Product Commercial 3D Pre-vis &amp; Downstream Readiness Code2Video Benchmark — Design v1.0</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --bg-surface: #ffffff;
+      --bg-subtle: #f1f5f9;
+      --bg-code: #0f172a;
+      --bg-inline-code: #eef2ff;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --text-inline-code: #3730a3;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --accent: #4f46e5;
+      --accent-soft: #eef2ff;
+      --accent-border: #c7d2fe;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --emerald-border: #a7f3d0;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --amber-border: #fde68a;
+      --rose: #e11d48;
+      --rose-soft: #fff1f2;
+      --rose-border: #fecdd3;
+      --sky: #0284c7;
+      --sky-soft: #f0f9ff;
+      --sky-border: #bae6fd;
+      --violet: #7c3aed;
+      --violet-soft: #f5f3ff;
+      --violet-border: #ddd6fe;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.06);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 14px;
+      --sidebar-w: 280px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Noto Sans CJK SC", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0b1120;
+      --bg-surface: #111827;
+      --bg-subtle: #1e293b;
+      --bg-code: #020617;
+      --bg-inline-code: #1e1b4b;
+      --text: #f1f5f9;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --text-inline-code: #a5b4fc;
+      --border: #1e293b;
+      --border-strong: #334155;
+      --accent: #818cf8;
+      --accent-soft: rgba(99, 102, 241, 0.14);
+      --accent-border: rgba(129, 140, 248, 0.35);
+      --emerald: #34d399;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --emerald-border: rgba(52, 211, 153, 0.35);
+      --amber: #fbbf24;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --amber-border: rgba(251, 191, 36, 0.35);
+      --rose: #fb7185;
+      --rose-soft: rgba(244, 63, 94, 0.14);
+      --rose-border: rgba(251, 113, 133, 0.35);
+      --sky: #38bdf8;
+      --sky-soft: rgba(14, 165, 233, 0.14);
+      --sky-border: rgba(56, 189, 248, 0.35);
+      --violet: #a78bfa;
+      --violet-soft: rgba(139, 92, 246, 0.14);
+      --violet-border: rgba(167, 139, 250, 0.35);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+      --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.68;
+      font-size: 15px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top utility bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 24px;
+      background: var(--bg-surface);
+      border-bottom: 1px solid var(--border);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .topbar-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--text);
+      letter-spacing: -0.01em;
+    }
+
+    .topbar-badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid var(--accent-border);
+    }
+
+    .topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .theme-toggle, .toc-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .theme-toggle:hover, .toc-toggle:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .toc-toggle {
+      display: none;
+    }
+
+    /* Layout shell */
+    .layout {
+      display: grid;
+      grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
+      max-width: 1440px;
+      margin: 0 auto;
+    }
+
+    /* Sidebar TOC */
+    .sidebar {
+      position: sticky;
+      top: 54px;
+      height: calc(100vh - 54px);
+      overflow-y: auto;
+      padding: 24px 16px 32px 20px;
+      border-right: 1px solid var(--border);
+      background: var(--bg-surface);
+    }
+
+    .sidebar-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--text-muted);
+      margin: 0 0 12px 10px;
+    }
+
+    .toc-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .toc-item {
+      margin: 2px 0;
+    }
+
+    .toc-link {
+      display: block;
+      padding: 5px 10px;
+      border-radius: var(--radius-sm);
+      color: var(--text-secondary);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      border-left: 2px solid transparent;
+      transition: all 0.12s ease;
+    }
+
+    .toc-link:hover {
+      background: var(--bg-subtle);
+      color: var(--text);
+    }
+
+    .toc-link.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-left-color: var(--accent);
+      font-weight: 600;
+    }
+
+    .toc-sub {
+      list-style: none;
+      margin: 2px 0 6px 0;
+      padding-left: 14px;
+    }
+
+    .toc-sub .toc-link {
+      font-size: 12px;
+      padding: 3px 10px;
+      color: var(--text-muted);
+    }
+
+    .toc-sub .toc-link.active {
+      color: var(--accent);
+    }
+
+    /* Main content */
+    .content {
+      padding: 36px 48px 80px;
+      max-width: 1020px;
+      width: 100%;
+    }
+
+    /* Hero */
+    .hero {
+      background: linear-gradient(135deg, var(--bg-surface) 0%, var(--accent-soft) 100%);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 32px 34px;
+      margin-bottom: 36px;
+      box-shadow: var(--shadow-md);
+    }
+
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      margin-bottom: 10px;
+    }
+
+    .hero h1 {
+      margin: 0 0 12px 0;
+      font-size: 28px;
+      line-height: 1.25;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .hero-subtitle {
+      margin: 0 0 20px 0;
+      color: var(--text-secondary);
+      font-size: 15.5px;
+      max-width: 820px;
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 4px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-strong);
+      color: var(--text-secondary);
+    }
+
+    .pill-accent {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent);
+    }
+
+    .pill-emerald {
+      background: var(--emerald-soft);
+      border-color: var(--emerald-border);
+      color: var(--emerald);
+    }
+
+    .pill-amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: var(--amber);
+    }
+
+    .pill-sky {
+      background: var(--sky-soft);
+      border-color: var(--sky-border);
+      color: var(--sky);
+    }
+
+    .pill-violet {
+      background: var(--violet-soft);
+      border-color: var(--violet-border);
+      color: var(--violet);
+    }
+
+    .pill-rose {
+      background: var(--rose-soft);
+      border-color: var(--rose-border);
+      color: var(--rose);
+    }
+
+    /* Sections & typography */
+    section.doc-section {
+      margin-bottom: 44px;
+      padding-bottom: 36px;
+      border-bottom: 1px solid var(--border);
+      scroll-margin-top: 72px;
+    }
+
+    section.doc-section:last-of-type {
+      border-bottom: none;
+    }
+
+    h2 {
+      font-size: 22px;
+      line-height: 1.3;
+      letter-spacing: -0.015em;
+      margin: 0 0 16px 0;
+      color: var(--text);
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    h3 {
+      font-size: 16.5px;
+      line-height: 1.35;
+      margin: 26px 0 12px 0;
+      color: var(--text);
+      scroll-margin-top: 72px;
+    }
+
+    p {
+      margin: 0 0 14px 0;
+      color: var(--text-secondary);
+    }
+
+    strong {
+      color: var(--text);
+    }
+
+    ul, ol {
+      margin: 0 0 16px 0;
+      padding-left: 22px;
+      color: var(--text-secondary);
+    }
+
+    li {
+      margin-bottom: 8px;
+    }
+
+    li > ul, li > ol {
+      margin-top: 6px;
+      margin-bottom: 4px;
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.87em;
+      padding: 1.5px 5px;
+      border-radius: 4px;
+      background: var(--bg-inline-code);
+      color: var(--text-inline-code);
+      word-break: break-word;
+    }
+
+    /* Formula & Callouts */
+    .formula-box {
+      background: var(--bg-code);
+      color: #e2e8f0;
+      border-radius: var(--radius-md);
+      padding: 16px 20px;
+      margin: 16px 0 22px;
+      font-family: var(--font-mono);
+      font-size: 13.5px;
+      line-height: 1.6;
+      overflow-x: auto;
+      border: 1px solid var(--border-strong);
+    }
+
+    .formula-box .formula-label {
+      display: block;
+      font-family: var(--font-sans);
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: #94a3b8;
+      margin-bottom: 6px;
+    }
+
+    .callout {
+      border-radius: var(--radius-md);
+      padding: 16px 20px;
+      margin: 16px 0 20px;
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .callout-warning {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+    }
+
+    .callout-info {
+      background: var(--sky-soft);
+      border-color: var(--sky-border);
+    }
+
+    .callout-security {
+      background: var(--rose-soft);
+      border-color: var(--rose-border);
+    }
+
+    .callout-title {
+      font-weight: 700;
+      font-size: 14px;
+      color: var(--text);
+      margin-bottom: 8px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 16px 0 22px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--bg-surface);
+      box-shadow: var(--shadow-sm);
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13.5px;
+      text-align: left;
+    }
+
+    thead th {
+      background: var(--bg-subtle);
+      color: var(--text);
+      font-weight: 700;
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border-strong);
+      white-space: nowrap;
+    }
+
+    tbody td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      color: var(--text-secondary);
+      vertical-align: top;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: var(--bg-subtle);
+    }
+
+    /* Cards & Grids */
+    .card-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+      margin: 16px 0 22px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 18px 20px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .card-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      color: var(--text);
+      margin: 0;
+    }
+
+    .layer-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      margin: 16px 0 22px;
+    }
+
+    .layer-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      border-radius: var(--radius-md);
+      padding: 16px 20px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    .layer-card.l1 { border-left-color: var(--sky); }
+    .layer-card.l2 { border-left-color: var(--emerald); }
+    .layer-card.l25 { border-left-color: var(--violet); }
+    .layer-card.l3 { border-left-color: var(--amber); }
+    .layer-card.l4 { border-left-color: var(--rose); }
+
+    .layer-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 8px;
+    }
+
+    /* Diagram containers */
+    .diagram-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      margin: 18px 0 24px;
+      box-shadow: var(--shadow-sm);
+      overflow-x: auto;
+    }
+
+    .diagram-caption {
+      font-size: 12px;
+      color: var(--text-muted);
+      text-align: center;
+      margin-top: 10px;
+    }
+
+    svg.pipeline-svg {
+      width: 100%;
+      max-width: 880px;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }
+
+    /* OTel Waterfall visual tree */
+    .otel-tree {
+      background: var(--bg-code);
+      color: #e2e8f0;
+      border-radius: var(--radius-lg);
+      padding: 20px 22px;
+      margin: 16px 0 24px;
+      border: 1px solid var(--border-strong);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      overflow-x: auto;
+    }
+
+    .otel-tree-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 12px;
+      margin-bottom: 14px;
+      border-bottom: 1px solid #1e293b;
+      font-family: var(--font-sans);
+      font-size: 12px;
+      color: #94a3b8;
+    }
+
+    .otel-row {
+      display: grid;
+      grid-template-columns: minmax(320px, 1.35fr) minmax(180px, 0.9fr) minmax(200px, 1fr);
+      gap: 12px;
+      align-items: center;
+      padding: 6px 8px;
+      border-radius: 6px;
+    }
+
+    .otel-row:hover {
+      background: rgba(255, 255, 255, 0.04);
+    }
+
+    .otel-span-name {
+      white-space: nowrap;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .otel-indent-1 { padding-left: 20px; }
+    .otel-indent-2 { padding-left: 42px; color: #94a3b8; }
+
+    .otel-bar-track {
+      height: 10px;
+      background: rgba(148, 163, 184, 0.14);
+      border-radius: 999px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .otel-bar {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      border-radius: 999px;
+    }
+
+    .bar-root { background: #6366f1; left: 0%; width: 100%; }
+    .bar-adk { background: #38bdf8; left: 4%; width: 52%; }
+    .bar-event1 { background: #7dd3fc; left: 10%; width: 6%; }
+    .bar-event2 { background: #fb7185; left: 26%; width: 8%; }
+    .bar-spec { background: #a78bfa; left: 6%; width: 14%; }
+    .bar-blender { background: #34d399; left: 22%; width: 34%; }
+    .bar-critic { background: #fbbf24; left: 57%; width: 20%; }
+    .bar-colab { background: #f472b6; left: 78%; width: 22%; }
+
+    .otel-desc {
+      font-family: var(--font-sans);
+      font-size: 12px;
+      color: #94a3b8;
+    }
+
+    .dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* Footer */
+    footer.doc-footer {
+      margin-top: 40px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+
+    /* Responsive */
+    @media (max-width: 1024px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+      .toc-toggle {
+        display: inline-flex;
+      }
+      .sidebar {
+        display: none;
+        position: fixed;
+        left: 0;
+        right: 0;
+        top: 54px;
+        height: auto;
+        max-height: 70vh;
+        z-index: 35;
+        border-right: none;
+        border-bottom: 1px solid var(--border-strong);
+        box-shadow: var(--shadow-md);
+      }
+      .sidebar.open {
+        display: block;
+      }
+      .content {
+        padding: 24px 20px 64px;
+      }
+      .card-grid-2 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media print {
+      .topbar, .sidebar {
+        display: none !important;
+      }
+      .layout {
+        display: block;
+      }
+      .content {
+        max-width: 100%;
+        padding: 0;
+      }
+      body {
+        background: #ffffff;
+        color: #000000;
+        font-size: 11pt;
+      }
+      .card, .layer-card, .callout, .diagram-card, .table-wrap {
+        break-inside: avoid;
+        box-shadow: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-brand">
+      <span>Ads 3D Code2Video Benchmark</span>
+      <span class="topbar-badge">Design v1.0</span>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="toc-toggle" id="tocToggle" aria-label="Toggle Table of Contents">Contents</button>
+      <button type="button" class="theme-toggle" id="themeToggle" aria-label="Toggle Light or Dark Theme">Dark Mode</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <nav class="sidebar" id="sidebar" aria-label="Table of Contents">
+      <div class="sidebar-title">Table of Contents</div>
+      <ul class="toc-list">
+        <li class="toc-item">
+          <a class="toc-link" href="#sec-1">1. Strategic Positioning &amp; Scope</a>
+          <ul class="toc-sub">
+            <li><a class="toc-link" href="#sec-1-1">1.1 Production Pipeline Fit</a></li>
+            <li><a class="toc-link" href="#sec-1-2">1.2 In-Scope vs. Out-of-Scope</a></li>
+          </ul>
+        </li>
+        <li class="toc-item"><a class="toc-link" href="#sec-2">2. Reference Image Conditioning</a></li>
+        <li class="toc-item"><a class="toc-link" href="#sec-3">3. Objective Downstream Readiness</a></li>
+        <li class="toc-item">
+          <a class="toc-link" href="#sec-4">4. Multi-Provider Vision Critic</a>
+          <ul class="toc-sub">
+            <li><a class="toc-link" href="#sec-4-1">4.1 Art-Director Hard Score Caps</a></li>
+            <li><a class="toc-link" href="#sec-4-2">4.2 Multi-Provider &amp; Dual-Dialect</a></li>
+            <li><a class="toc-link" href="#sec-4-3">4.3 Five Commercial Criteria</a></li>
+          </ul>
+        </li>
+        <li class="toc-item">
+          <a class="toc-link" href="#sec-5">5. Three-Track Benchmark Suite</a>
+          <ul class="toc-sub">
+            <li><a class="toc-link" href="#sec-5-1">5.1 Evaluation Layers (L1–L4)</a></li>
+          </ul>
+        </li>
+        <li class="toc-item">
+          <a class="toc-link" href="#sec-6">6. Commercial Ad Spec &amp; Hard Gates</a>
+          <ul class="toc-sub">
+            <li><a class="toc-link" href="#sec-6-1">6.1 Brand Spec Import &amp; Presets</a></li>
+          </ul>
+        </li>
+        <li class="toc-item">
+          <a class="toc-link" href="#sec-7">7. Studio UI &amp; Dual-Mode Workflow</a>
+          <ul class="toc-sub">
+            <li><a class="toc-link" href="#sec-7-1">7.1 Dual-Mode Creation &amp; Gate</a></li>
+            <li><a class="toc-link" href="#sec-7-2">7.2 Lookdev Inspection &amp; Handoff</a></li>
+          </ul>
+        </li>
+        <li class="toc-item"><a class="toc-link" href="#sec-8">8. Offline Cycles GPU (Colab T4)</a></li>
+        <li class="toc-item">
+          <a class="toc-link" href="#sec-9">9. OpenTelemetry Observability</a>
+          <ul class="toc-sub">
+            <li><a class="toc-link" href="#sec-9-1">9.1 Unified W3C Span Hierarchy</a></li>
+            <li><a class="toc-link" href="#sec-9-2">9.2 Span Coverage &amp; Redaction</a></li>
+            <li><a class="toc-link" href="#sec-9-3">9.3 Exporters, Metrics &amp; Logs</a></li>
+            <li><a class="toc-link" href="#sec-9-4">9.4 Studio Trace Waterfall UI</a></li>
+          </ul>
+        </li>
+      </ul>
+    </nav>
+
+    <main class="content">
+      <header class="hero">
+        <div class="hero-eyebrow">Architecture &amp; Benchmark Specification &middot; Design v1.0</div>
+        <h1>Product Commercial 3D Pre-vis &amp; Downstream Readiness Code2Video Benchmark</h1>
+        <p class="hero-subtitle">
+          A deterministic 3D Pre-vis, Lookdev, Layout, and Mechanical Animation benchmark and autonomous agent platform built on <strong>Google ADK</strong>, <strong>Blender 5.3</strong>, <strong>Multi-Provider 5&times;5 BARS Vision Critic</strong>, <strong>VBench / VBench++</strong>, and <strong>OpenTelemetry</strong>.
+        </p>
+        <div class="pill-row">
+          <span class="pill pill-accent">Google ADK</span>
+          <span class="pill pill-sky">Blender 5.3 (Eevee RT &amp; Cycles)</span>
+          <span class="pill pill-amber">5&times;5 BARS Vision Critic</span>
+          <span class="pill pill-violet">VBench / VBench++ (L2.5)</span>
+          <span class="pill pill-emerald">18 Metrics (M01–M18)</span>
+          <span class="pill pill-rose">OpenTelemetry OTLP v1.3</span>
+        </div>
+      </header>
+
+      <!-- SECTION 1 -->
+      <section class="doc-section" id="sec-1">
+        <h2>1. Strategic Positioning &amp; Scope Boundary</h2>
+        <p>
+          This project evolves the <code>Keyboard Code2Video</code> prototype into a <strong>general-purpose Product Commercial 3D Code2Video Benchmark</strong> scoped to the deterministic <strong>3D Pre-vis / Lookdev / Layout &amp; Mechanical Animation</strong> stage prior to heavy offline GPU rendering or generative video VFX enhancement.
+        </p>
+
+        <h3 id="sec-1-1">1.1 Where Code2Video Fits in a Commercial Production Pipeline</h3>
+        <div class="diagram-card">
+          <svg class="pipeline-svg" viewBox="0 0 860 468" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Commercial Production Pipeline Architecture">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" />
+              </marker>
+            </defs>
+
+            <!-- Node 1: Dual-Mode Studio Intake -->
+            <rect x="70" y="10" width="720" height="54" rx="10" fill="var(--bg-subtle)" stroke="var(--border-strong)" stroke-width="1.5" />
+            <text x="430" y="33" text-anchor="middle" fill="var(--text)" font-size="13.5" font-weight="700" font-family="var(--font-sans)">Dual-Mode Studio Intake: Smart Brief Parse (Small Model) OR Manual Form + Brand Spec Import</text>
+            <text x="430" y="52" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-family="var(--font-sans)">Customer Intent &amp; Parameter Confirmation Gate + commercial_spec.json</text>
+
+            <!-- Arrow 1 -> 2 -->
+            <line x1="430" y1="64" x2="430" y2="96" stroke="var(--accent)" stroke-width="2" marker-end="url(#arrow)" />
+
+            <!-- Node 2: Inputs -->
+            <rect x="110" y="100" width="640" height="44" rx="10" fill="var(--sky-soft)" stroke="var(--sky-border)" stroke-width="1.5" />
+            <text x="430" y="127" text-anchor="middle" fill="var(--text)" font-size="13" font-weight="600" font-family="var(--font-sans)">Reference Images + Compiled Commercial Directive + Optional 3D CAD/Mesh Asset</text>
+
+            <!-- Arrow 2 -> 3 -->
+            <line x1="430" y1="144" x2="430" y2="176" stroke="var(--accent)" stroke-width="2" marker-end="url(#arrow)" />
+
+            <!-- Node 3: Stage A -->
+            <rect x="70" y="180" width="720" height="148" rx="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2" />
+            <text x="430" y="206" text-anchor="middle" fill="var(--accent)" font-size="14.5" font-weight="700" font-family="var(--font-sans)">Stage A (THIS PROJECT): Deterministic 3D Pre-vis &amp; Spec Gates</text>
+            <text x="108" y="232" fill="var(--text)" font-size="12.5" font-family="var(--font-sans)">&bull; Blender 5.3 Python (bpy) procedural/hybrid scene (Eevee RT)</text>
+            <text x="108" y="253" fill="var(--text)" font-size="12.5" font-family="var(--font-sans)">&bull; Structured Shot Storyboard (plan.json) + commercial_spec.json</text>
+            <text x="108" y="274" fill="var(--text)" font-size="12.5" font-family="var(--font-sans)">&bull; Reference-Conditioned Multimodal Generation &amp; Targeted Patching</text>
+            <text x="108" y="295" fill="var(--text)" font-size="12.5" font-family="var(--font-sans)">&bull; Objective Downstream Readiness + 11 Hard Commercial Spec Gates</text>
+            <text x="108" y="316" fill="var(--text)" font-size="12.5" font-family="var(--font-sans)">&bull; Evidence-First Multi-Provider 5&times;5 BARS Vision Critic</text>
+
+            <!-- Branching arrows -->
+            <line x1="250" y1="328" x2="250" y2="372" stroke="var(--accent)" stroke-width="2" marker-end="url(#arrow)" />
+            <text x="260" y="355" fill="var(--text-muted)" font-size="11.5" font-family="var(--font-mono)">(.blend + PBR + Scale)</text>
+
+            <line x1="610" y1="328" x2="610" y2="372" stroke="var(--accent)" stroke-width="2" marker-end="url(#arrow)" />
+            <text x="620" y="355" fill="var(--text-muted)" font-size="11.5" font-family="var(--font-mono)">(final.mp4 + 720p Keyframes)</text>
+
+            <!-- Downstream Left: Cycles -->
+            <rect x="70" y="376" width="340" height="80" rx="10" fill="var(--emerald-soft)" stroke="var(--emerald-border)" stroke-width="1.5" />
+            <text x="240" y="401" text-anchor="middle" fill="var(--text)" font-size="13.5" font-weight="700" font-family="var(--font-sans)">Offline GPU Path Tracing</text>
+            <text x="240" y="422" text-anchor="middle" fill="var(--text-secondary)" font-size="12" font-family="var(--font-sans)">Colab Free Tier T4 Cycles OptiX 1080p</text>
+            <text x="240" y="440" text-anchor="middle" fill="var(--text-secondary)" font-size="12" font-family="var(--font-sans)">/ Studio Export</text>
+
+            <!-- Downstream Right: Generative VFX -->
+            <rect x="450" y="376" width="340" height="80" rx="10" fill="var(--violet-soft)" stroke="var(--violet-border)" stroke-width="1.5" />
+            <text x="620" y="405" text-anchor="middle" fill="var(--text)" font-size="13.5" font-weight="700" font-family="var(--font-sans)">Generative Video / VFX</text>
+            <text x="620" y="428" text-anchor="middle" fill="var(--text-secondary)" font-size="12" font-family="var(--font-sans)">(e.g., Seedance I2V / V2V)</text>
+          </svg>
+          <div class="diagram-caption">Figure 1.1 &mdash; End-to-end commercial production pipeline showing Stage A scope and dual downstream handoff contracts.</div>
+        </div>
+
+        <h3 id="sec-1-2">1.2 Explicit In-Scope vs. Out-of-Scope Boundaries</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>In Scope (Evaluated by This Benchmark)</th>
+                <th>Out of Scope (Downstream Responsibilities)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Rigid/articulated product assembly, exploded views, cutaways, hero reveals</td>
+                <td>Photorealistic heavy path-tracing (1000+ sample Cycles / caustics / SSS)</td>
+              </tr>
+              <tr>
+                <td>Reference-image conditioned silhouettes, proportions, colorways &amp; PBR setup</td>
+                <td>Generative fluid, smoke, fire, condensation, or particle VFX (Seedance / Houdini)</td>
+              </tr>
+              <tr>
+                <td>Camera choreography (<code>TRACK_TO</code> rigs, smooth orbits, macro push-ins)</td>
+                <td>Final color grading, NLE audio mixing, or live-action human actors</td>
+              </tr>
+              <tr>
+                <td>Multi-part CAD/3D asset import, normalization &amp; selective animation</td>
+                <td>Training/finetuning the downstream generative video model itself</td>
+              </tr>
+              <tr>
+                <td>Automated Downstream Readiness verification (<code>cycles_ready</code>, <code>i2v_ready</code>)</td>
+                <td>Executing paid external Seedance / cloud GPU render farm jobs</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- SECTION 2 -->
+      <section class="doc-section" id="sec-2">
+        <h2>2. Reference Image Conditioning Pipeline</h2>
+        <div class="card-grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">1. Persistent Job Storage</h3>
+              <span class="pill pill-sky"><code>jobs/generated/&lt;job_id&gt;/references/</code></span>
+            </div>
+            <ul>
+              <li>Accepted formats: <strong>PNG, JPEG, WEBP</strong> (verified by magic bytes, max <strong>15 MB</strong>).</li>
+              <li>Stored as <code>ref_XX_&lt;slug&gt;.&lt;ext&gt;</code> alongside <code>references/manifest.json</code> recording <code>role</code> (<code>product_hero</code>, <code>orthographic_sheet</code>, <code>material_finish</code>, <code>lighting_mood</code>, <code>composition</code>, <code>other</code>) and <code>notes</code>.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">2. Dual Multimodal Injection</h3>
+              <span class="pill pill-accent">Generator + Critic</span>
+            </div>
+            <ul>
+              <li><strong>Generator Agent (<code>before_model_callback</code>)</strong>: <code>register_reference_image</code> saves ADK artifacts and queues <code>pending_reference_artifacts</code> so the generator LLM inspects reference visuals before planning/coding.</li>
+              <li><strong>Vision Critic (<code>evaluate_preview_with_critic</code>)</strong>: Automatically loads all registered job reference images and places them ahead of the rendered Blender preview keyframes (<code>frame_XXXX.png</code>) during structured multimodal evaluation.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 3 -->
+      <section class="doc-section" id="sec-3">
+        <h2>3. Objective Downstream Readiness Specification</h2>
+        <p>
+          Telemetry collected by <code>ads_video_agent/blender_runner.py</code> directly inside Blender 5.3 evaluates two downstream handoff gates:
+        </p>
+
+        <div class="card-grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">1. <code>cycles_ready</code></h3>
+              <span class="pill pill-emerald">Offline GPU Path Tracing (.blend)</span>
+            </div>
+            <ul>
+              <li><code>scale_sanity</code>: Foreground world bounding box max dimension in <code>[0.02, 15.0]</code> meters (prevents millimeter/kilometer import units from breaking DOF, subsurface, and light falloff).</li>
+              <li><code>material_pbr_sanity</code> (<strong>M03</strong>): At least 1 material on foreground meshes and <code>pbr_material_ratio &gt;= 0.85</code> (configured in <code>benchmarks/code2video_optimization_metrics.json</code>; materials contain <code>Principled BSDF</code> nodes).</li>
+              <li><code>scene_hygiene</code> (<strong>M03</strong>): Zero default primitive object names (<code>Cube</code>, <code>Sphere</code>, <code>Cylinder</code>, <code>Cone</code>, <code>Torus</code>, <code>Icosphere</code>, <code>Monkey</code>) on foreground meshes, <code>has_active_camera == True</code>, and <code>foreground_part_count &gt;= 1</code>.</li>
+              <li><code>collision_safety_sanity</code> (<strong>M11</strong>, Phase 1): World-space triangulated <code>BVHTree.FromBMesh</code> pairwise overlap check across sampled keyframes with <code>1.0 mm</code> triangle-plane crossing depth filter (<code>bvh_penetration_count == 0</code>; coplanar flush seams and fluid immersion such as dip-tube-in-liquid are separated from rigid-rigid collisions).</li>
+              <li><code>contact_placement_sanity</code> (<strong>M10</strong>, Phase 1): Downward raycast from grounded foreground parts onto support meshes (<code>Studio_Plinth</code>/<code>Studio_Floor</code>/<code>Studio_Backdrop</code>) verifying <code>contact_vertical_gap_mm &lt;= 0.5 mm</code> and <code>contact_tangential_slip_mm &lt;= 0.1 mm</code>.</li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">2. <code>i2v_ready</code></h3>
+              <span class="pill pill-violet">Generative I2V / V2V (Seedance)</span>
+            </div>
+            <p style="font-size: 13px; margin-bottom: 10px;">Evaluated when preview frames are rendered; <code>None</code> in <code>--telemetry-only</code>:</p>
+            <ul>
+              <li><code>exposure_sanity</code>: Every rendered preview keyframe satisfies <code>0.03 &lt;= mean &lt;= 0.90</code>, <code>std &gt;= 0.03</code>, <code>highlight_clip_ratio &lt;= 0.15</code> (pixels with luma &gt; 0.98), and <code>crushed_black_ratio &lt;= 0.75</code> (pixels with luma &lt; 0.02).</li>
+              <li><code>framing_sanity</code>: Minimum foreground camera frustum visibility across planned preview frames (<code>min_camera_view_ratio &gt;= 0.7</code>).</li>
+              <li><code>motion_sanity</code>: Evaluates camera and foreground object transforms across keyframe sweep (<code>camera_displacement_m &gt; 1e-3</code>, <code>camera_rotation_delta_deg &gt; 1.0</code>, or <code>max_object_displacement_m &gt; 1e-3</code>).</li>
+              <li><code>camera_trajectory_sanity</code> (<strong>M01</strong>, Phase 1): Dense camera sampling verifying <code>camera_trajectory_error_pct &lt;= 2.0%</code> (planned waypoint ATE or 2nd-order smoothness residual) and <code>camera_heading_error_deg &lt;= 1.5&deg;</code>.</li>
+              <li><code>timing_alignment_sanity</code> (<strong>M06</strong>, Phase 1): Blender 5.3 layered-action F-Curve &amp; <code>timeline_markers</code> inspection verifying keyframes fall within <code>[frame_start, frame_end]</code>, <code>event_timing_error_frames &lt;= 2</code>, and <code>cut_timing_error_frames &lt;= 0</code> against <code>plan.json</code>.</li>
+              <li><code>preview_frames_non_blank</code>: All preview PNGs pass non-blank thresholds.</li>
+            </ul>
+          </div>
+        </div>
+
+        <ol start="3">
+          <li><strong><code>readiness_score</code></strong>: Fraction of evaluated (non-<code>None</code>) boolean checks passing in <code>[0.0, 1.0]</code>. <code>overall_ready</code> is <code>cycles_ready</code> when <code>--telemetry-only</code>, or <code>cycles_ready and i2v_ready</code> in preview/final mode.</li>
+          <li><strong>Render Clarity &amp; Commercial Aspect Support (<code>blender_runner.py</code>)</strong>:
+            <ul>
+              <li>Supports landscape (<code>16:9</code> <code>1280x720</code> / <code>1920x1080</code>), vertical (<code>9:16</code> <code>1080x1920</code>), square (<code>1:1</code> <code>1080x1080</code>), and social (<code>4:5</code> <code>1080x1350</code>) deliverables within <code>MAX_RES_X = 1920</code>, <code>MAX_RES_Y = 1920</code>, and <code>MAX_PIXEL_AREA &lt;= 1920 * 1080</code>.</li>
+              <li>Enables Blender 5.3 Eevee raytracing (<code>use_raytracing = True</code>, full-resolution denoised screen tracing, <code>use_raytrace_refraction = True</code> on transmissive materials), renders <code>1280x720</code> <code>32</code>-sample preview keyframes for high-clarity Critic inspection, and exports final MP4s at <code>PERC_LOSSLESS</code> H.264 (<code>ffmpeg_preset = 'GOOD'</code>, <code>gopsize = 12</code>) with <code>ffprobe</code> bitrate verification.</li>
+              <li>Automatically evaluates <code>commercial_spec.json</code> hard gates when present and persists <code>telemetry["spec_gate"]</code>.</li>
+            </ul>
+          </li>
+        </ol>
+      </section>
+
+      <!-- SECTION 4 -->
+      <section class="doc-section" id="sec-4">
+        <h2>4. Multi-Provider Reference-Conditioned 5&times;5 BARS Vision Critic <span class="pill pill-amber"><code>v2.0-commercial-bars</code></span></h2>
+        <p>
+          The Vision Critic (<code>ads_video_agent/critic_tools.py</code>) is a <strong>hard-enforced mandatory stage</strong> in the generation workflow: <code>render_final_revision</code>, <code>benchmarks/evaluator.py</code>, <code>commercial_spec.evaluate_spec_gates</code>, and Studio UI final-render endpoints block final video/Colab export and benchmark <code>passed</code> status until <code>evaluate_preview_with_critic</code> has evaluated the revision and returned <code>render_final</code>, <code>handoff_downstream_early_stop</code>, or <code>max_rounds_reached</code>. It enforces <strong>Evidence-First</strong> structured output (<code>evidence</code> schema fields ordered before <code>scores</code>), runs at <code>temperature=0.0</code> over <code>1280x720</code> preview keyframes, supports up to <code>DEFAULT_MAX_CRITIC_ROUNDS = 3</code>, decouples judge provider/model from generator model, and applies a configurable pass gate (further tightened when <code>commercial_spec.json</code> defines <code>gates</code>):
+        </p>
+
+        <div class="formula-box">
+          <span class="formula-label">Mandatory Vision Critic Pass Gate Formula</span>
+          passed = (overall_score &gt;= pass_threshold) and (min_score &gt;= min_criterion_floor) and (zero critical issues) and (zero major issues if spec.gates.forbid_major_issues)
+        </div>
+
+        <h3 id="sec-4-1">4.1 Strict Art-Director Hard Score Caps</h3>
+        <div class="callout callout-warning">
+          <div class="callout-title">Anti-Inflation Score Caps (Enforced by <code>CRITIC_SYSTEM_INSTRUCTION</code>)</div>
+          <p style="margin-bottom: 10px;">To prevent score inflation on preview renders, <code>CRITIC_SYSTEM_INSTRUCTION</code> enforces explicit caps:</p>
+          <ul style="margin-bottom: 0;">
+            <li>Transparent alpha-blended ghosting / backface sorting halos &rarr; <code>lighting_and_materials &lt;= 2</code> and <code>geometry_and_downstream_readiness &lt;= 2</code>.</li>
+            <li>Washed-out emissive / chalky pastel look on non-luminous glass or liquid &rarr; <code>lighting_and_materials &lt;= 3</code> and <code>reference_and_design_fidelity &lt;= 3</code>.</li>
+            <li>Grainy shadow/refraction stipple or over-lit washed-out grey floor breaking dark studio mood &rarr; <code>lighting_and_materials &lt;= 3</code>.</li>
+            <li>Blurry hero focus (excessive DOF) or aliased bezels &rarr; <code>framing_and_composition &lt;= 3</code>.</li>
+            <li>Overly primitive boxy geometry lacking physical glass wall thickness / craftsmanship &rarr; <code>geometry_and_downstream_readiness &lt;= 3</code>.</li>
+          </ul>
+        </div>
+
+        <h3 id="sec-4-2">4.2 Pluggable Multi-Provider &amp; Dual-Dialect Support</h3>
+        <p>
+          To eliminate same-family self-preference bias and support private deployments, <code>critic_tools.py</code> routes via <code>CRITIC_PROVIDER</code> and <code>CRITIC_API_MODE</code> (zero extra dependencies beyond <code>httpx</code>):
+        </p>
+        <ul>
+          <li><strong><code>gemini</code></strong> <em>(default)</em>: Native <code>google-genai</code> SDK (<code>GEMINI_CRITIC_MODEL</code> / <code>CRITIC_MODEL</code>, with 503 fallback to <code>GEMINI_FALLBACK_MODEL</code>).</li>
+          <li><strong><code>unsloth</code></strong>: Native <strong>Unsloth Studio</strong> local server (no vLLM proxy needed; defaults to <code>http://127.0.0.1:8888/v1</code>, <code>model="default"</code>, Bearer auth via <code>UNSLOTH_STUDIO_AUTH_TOKEN</code>).</li>
+          <li><strong><code>openai</code></strong>: OpenAI Vision models (<code>https://api.openai.com/v1</code>, <code>gpt-4o</code> / <code>gpt-4.1</code>, <code>OPENAI_API_KEY</code>).</li>
+          <li><strong><code>qwen_local</code> / <code>deepseek</code> / <code>openai_compatible</code></strong>: Local Qwen-VL, DeepSeek-VL2 (Unsloth Studio or cloud <code>https://api.deepseek.com/v1</code>), or custom OpenAI-compatible endpoints.</li>
+          <li><strong>Dual OpenAI API Dialects (<code>CRITIC_API_MODE</code>)</strong>:
+            <ul>
+              <li><code>chat_completions</code> (<code>POST /v1/chat/completions</code>, <code>image_url</code> base64 blocks)</li>
+              <li><code>responses</code> (<code>POST /v1/responses</code>, <code>instructions</code> + <code>input_text</code> / <code>input_image</code> blocks, parsing <code>output_text</code> / <code>output[].content[].text</code>)</li>
+            </ul>
+          </li>
+          <li>Includes automatic <code>&lt;think&gt;...&lt;/think&gt;</code> reasoning-tag stripping (DeepSeek-R1 / Qwen3), Markdown fence unwrapping, <code>response_format</code> / <code>text.format</code> 400-retry fallback, and <code>probe_critic_endpoint()</code> (<code>GET /v1/models</code>) for live Studio UI endpoint testing.</li>
+        </ul>
+
+        <h3 id="sec-4-3">4.3 Five Generalized Commercial Criteria (1–5 Anchors)</h3>
+        <ol>
+          <li><strong><code>reference_and_design_fidelity</code></strong>: Silhouette, part proportions, colorway palette, and story beats vs. attached reference image(s) (or prompt/storyboard spec when no reference image is supplied).</li>
+          <li><strong><code>framing_and_composition</code></strong>: Subject centering, razor-sharp focus, margin clearance across shots, negative space, and camera angle progression.</li>
+          <li><strong><code>lighting_and_materials</code></strong>: Studio 3-point key/fill/rim separation, absence of clipped highlights, refraction grain, or crushed shadows, and clear PBR material contrast.</li>
+          <li><strong><code>motion_and_temporal_coherence</code></strong>: Smoothness and readability of camera orbit, product assembly/exploded/articulation progression across keyframes.</li>
+          <li><strong><code>geometry_and_downstream_readiness</code></strong>: Clean non-clipping topology, real-world proportions, authentic wall thickness/craftsmanship, named assembly plausibility, and zero z-fighting.</li>
+        </ol>
+      </section>
+
+      <!-- SECTION 5 -->
+      <section class="doc-section" id="sec-5">
+        <h2>5. Three-Track Commercial Benchmark Architecture <code>benchmarks/</code></h2>
+        <p>
+          The suite (<code>benchmarks/generate_seed_refs.py</code>, <code>benchmarks/cases/</code>) contains <strong>9 balanced commercial cases (3 per track)</strong> across luxury, cosmetics, audio, optics, appliances, electronics, and industrial lighting:
+        </p>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Case ID</th>
+                <th>Track</th>
+                <th>Category</th>
+                <th>Key Inputs &amp; Verification Focus</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>case_01_perfume_bottle_procedural</code></td>
+                <td><span class="pill pill-accent"><code>procedural_from_ref</code></span></td>
+                <td><code>fragrance_bottle</code></td>
+                <td>1 hero ref; thick amber glass, magnetic cap lift</td>
+              </tr>
+              <tr>
+                <td><code>case_04_chronograph_watch_procedural</code></td>
+                <td><span class="pill pill-accent"><code>procedural_from_ref</code></span></td>
+                <td><code>luxury_watch</code></td>
+                <td><strong>2 refs</strong> (<code>product_hero</code> + <code>material_finish</code>); turntable &amp; sweeping hands</td>
+              </tr>
+              <tr>
+                <td><code>case_05_skincare_serum_dropper</code></td>
+                <td><span class="pill pill-accent"><code>procedural_from_ref</code></span></td>
+                <td><code>cosmetics_skincare</code></td>
+                <td>1 hero ref; emerald glass bottle, unscrewing pipette dropper</td>
+              </tr>
+              <tr>
+                <td><code>case_03_speaker_asset_commercial</code></td>
+                <td><span class="pill pill-emerald"><code>asset_conditioned</code></span></td>
+                <td><code>smart_home_audio</code></td>
+                <td>3-part <code>smart_speaker.obj</code> + lighting mood ref; exploded reveal</td>
+              </tr>
+              <tr>
+                <td><code>case_06_camera_lens_asset_exploded</code></td>
+                <td><span class="pill pill-emerald"><code>asset_conditioned</code></span></td>
+                <td><code>photography_optics</code></td>
+                <td>4-part <code>cinema_lens.obj</code> + mood ref; axial exploded separation</td>
+              </tr>
+              <tr>
+                <td><code>case_07_espresso_machine_asset_hero</code></td>
+                <td><span class="pill pill-emerald"><code>asset_conditioned</code></span></td>
+                <td><code>kitchen_appliance</code></td>
+                <td>4-part <code>espresso_machine.obj</code> + mood ref; portafilter lock animation</td>
+              </tr>
+              <tr>
+                <td><code>case_02_earbuds_case_edit</code></td>
+                <td><span class="pill pill-amber"><code>incremental_edit</code></span></td>
+                <td><code>audio_wearable</code></td>
+                <td>2-turn edit: add gold rim light + 40% lift increase (<code>max_diff_ratio &lt;= 0.45</code>)</td>
+              </tr>
+              <tr>
+                <td><code>case_08_mechanical_keyboard_edit</code></td>
+                <td><span class="pill pill-amber"><code>incremental_edit</code></span></td>
+                <td><code>consumer_electronics</code></td>
+                <td>2-turn edit: crimson accent keycaps + top-row wave (<code>max_diff_ratio &lt;= 0.40</code>)</td>
+              </tr>
+              <tr>
+                <td><code>case_09_architectural_lamp_edit</code></td>
+                <td><span class="pill pill-amber"><code>incremental_edit</code></span></td>
+                <td><code>industrial_lighting</code></td>
+                <td>2-turn edit: titanium silver joints + cyan rim kicker (<code>max_diff_ratio &lt;= 0.40</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h3 id="sec-5-1">5.1 Four Evaluation Layers (L1–L4)</h3>
+        <div class="layer-stack">
+          <div class="layer-card l1">
+            <div class="layer-head">
+              <span class="pill pill-sky">L1</span>
+              <strong>Execution &amp; Artifacts</strong>
+            </div>
+            <p style="margin-bottom: 0;">
+              Python syntax check, Blender headless execution success, non-empty <code>final.blend</code>, <code>ffprobe</code>-validated <code>final.mp4</code> dimensions, frame count, and bitrate.
+            </p>
+          </div>
+
+          <div class="layer-card l2">
+            <div class="layer-head">
+              <span class="pill pill-emerald">L2</span>
+              <strong>Downstream Readiness, Phase 1 Deterministic Gates, Spec Gates &amp; Edit Locality</strong>
+            </div>
+            <p style="margin-bottom: 0;">
+              <code>cycles_ready</code>, <code>i2v_ready</code>, <code>readiness_score</code>, <code>spec_gate</code>, <code>pbr_material_ratio</code>, <code>min_camera_view_ratio</code>, <code>motion_detected</code>, Phase 1 gates (<code>bvh_penetration_count</code>, <code>contact_vertical_gap_mm</code>, <code>contact_tangential_slip_mm</code>, <code>camera_trajectory_error_pct</code>, <code>camera_heading_error_deg</code>, <code>event_timing_error_frames</code>), <code>diff_changed_lines</code>, and <code>diff_ratio</code> (Track C). All 18 Code2Video optimization thresholds (<code>M01</code>–<code>M18</code>) and Phase 1–4 rollout status are centrally configured in <code>benchmarks/code2video_optimization_metrics.json</code> (loaded via <code>ads_video_agent/metrics_config.py</code> and exposed at <code>GET /api/metrics/config</code>).
+            </p>
+          </div>
+
+          <div class="layer-card l25">
+            <div class="layer-head">
+              <span class="pill pill-violet">L2.5</span>
+              <strong>Open-Source VBench / VBench++ Video Benchmark</strong>
+              <code>ads_video_agent/video_benchmark.py</code>
+              <code>ads_video_agent/colab_cli_runner.py</code>
+            </div>
+            <p style="margin-bottom: 0;">
+              Objective MP4-level evaluation across 7 core VBench <code>custom_input</code> dimensions (<code>subject_consistency</code>, <code>background_consistency</code>, <code>temporal_flickering</code>, <code>motion_smoothness</code>, <code>dynamic_degree</code>, <code>aesthetic_quality</code>, <code>imaging_quality</code>) plus VBench++ reference subject fidelity (<code>i2v_subject</code>). Supports <strong>three backends</strong>: (1) <strong>Local M1 GPU (<code>vbench_local_m1</code>)</strong> running official VBench via isolated Python 3.11 <code>.venv-vbench</code> on PyTorch MPS (<code>PYTORCH_ENABLE_MPS_FALLBACK=1</code>), (2) <strong>Colab Free Tier T4 GPU Auto-Push (<code>vbench_colab_t4</code>)</strong> via <code>google-colab-cli</code> (auto-provisions T4 CUDA, uploads MP4 + ref, runs official VBench, downloads scores, and releases session; plus manual <code>GET .../vbench-colab-notebook</code> <code>.ipynb</code> fallback), and (3) <strong>Fast Local VBench-Lite (<code>builtin_vbench_lite</code>)</strong> (~0.4s CPU/<code>ffmpeg</code> zero-GPU fallback). Auto-runs after local/Colab MP4 synthesis (<code>CODE2VIDEO_AUTO_VIDEO_BENCHMARK=1</code>), exports OTel spans/metrics (<code>code2video.video_benchmark.eval</code>, <code>code2video.colab.vbench</code>, <code>code2video.vbench.overall_score</code>), and provides an interactive <strong>VBench / VBench++</strong> card in Studio UI (<code>POST /api/jobs/{job_id}/revisions/{rev}/video-benchmark</code>) with backend selector, dimension toggles, and side-by-side Local vs. Colab MP4 comparison.
+            </p>
+          </div>
+
+          <div class="layer-card l3">
+            <div class="layer-head">
+              <span class="pill pill-amber">L3</span>
+              <strong>Multi-Provider Vision Critic</strong>
+            </div>
+            <p style="margin-bottom: 0;">
+              <code>critic_passed</code>, <code>overall_score</code>, <code>min_score</code>, per-criterion breakdown under independent <code>CRITIC_PROVIDER</code> / <code>CRITIC_MODEL</code>.
+            </p>
+          </div>
+
+          <div class="layer-card l4">
+            <div class="layer-head">
+              <span class="pill pill-rose">L4</span>
+              <strong>Closed-Loop Refinement &amp; Phase 2 Governance</strong>
+              <code>ads_video_agent/code_governance.py</code>
+            </div>
+            <ul style="margin-bottom: 0;">
+              <li><code>critic_rounds</code>, score improvement delta (<code>last_round - first_round</code>), end-to-end latency.</li>
+              <li><strong>M14 (AST Parameterization)</strong>: Python <code>ast</code> static check of top-level <code>SCENE_PARAMS</code> &amp; <code>named_numeric_param_ratio &gt;= 0.70</code>.</li>
+              <li><strong>M15 (100% Patch Regression Re-Check &amp; Auto-Rollback)</strong>: Every <code>patch_job_script</code> re-runs L1/L2/Phase 1/Spec gates against the active baseline; any previously passing check that regresses (<code>True -&gt; False</code> or execution failure) triggers <code>status = "rolled_back_regression"</code> and restores <code>active_revision</code> while preserving audit diffs.</li>
+              <li><strong>M16 (Median Parameter Tuning Step Size)</strong>: AST diff tracks <code>median_step_size_pct</code> (target <code>10%–25%</code>) and <code>line_diff_ratio &lt;= 0.40</code>.</li>
+              <li><strong>M17 (Defect Classification &amp; Early-Stop Handoff)</strong>: Vision Critic classifies every issue as <code>structural_code</code> vs <code>visual_prior_only</code>; once L2 gates pass and only <code>visual_prior_only</code> defects remain (or marginal gain <code>&lt; 0.25</code> for 2 consecutive rounds), <code>evaluate_preview_with_critic</code> returns <code>next_action = "handoff_downstream_early_stop"</code> routing to Cycles GPU / Seedance I2V.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 6 -->
+      <section class="doc-section" id="sec-6">
+        <h2>6. Structured Commercial Ad Specification, Brand Spec Import &amp; Hard Spec Gates <code>ads_video_agent/commercial_spec.py</code></h2>
+        <p>
+          To move beyond unconstrained free-text prompting and align with real advertiser brand bibles, <code>CommercialAdSpec</code> formalizes <strong>6 core commercial parameter groups</strong> persisted as <code>jobs/generated/&lt;job_id&gt;/commercial_spec.json</code>:
+        </p>
+
+        <div class="card-grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">1. <code>DeliverableSpec</code></h3>
+              <span class="pill pill-sky">Format &amp; Timing</span>
+            </div>
+            <p style="margin-bottom: 0;"><code>aspect_preset</code> (<code>16:9_hd</code>, <code>16:9_fhd</code>, <code>9:16_vertical</code>, <code>1:1_square</code>, <code>4:5_social</code>), exact <code>width</code>/<code>height</code>, <code>fps</code> (<code>24</code>/<code>30</code>/<code>60</code>), <code>duration_seconds</code> (<code>3–15s</code>), and <code>safe_margin_ratio</code> (<code>0.70–0.95</code>).</p>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">2. <code>MotionSpec</code></h3>
+              <span class="pill pill-accent">Camera &amp; Action</span>
+            </div>
+            <p style="margin-bottom: 0;"><code>camera_movement</code> (<code>orbit_then_push_in</code>, <code>hero_orbit_34</code>, <code>macro_push_in</code>, <code>turntable_360</code>, <code>low_angle_sweep</code>, <code>static_packshot</code>), <code>product_action</code>, <code>motion_pacing</code>, <code>lens_mm</code> (<code>24–105mm</code>), <code>require_motion</code>.</p>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">3. <code>ColorSpec</code></h3>
+              <span class="pill pill-violet">Palette &amp; Mood</span>
+            </div>
+            <p style="margin-bottom: 0;">Validated <code>#RRGGBB</code> brand palette (<code>primary_hex</code>, <code>accent_hex</code>, <code>backdrop_hex</code>), <code>color_mood</code> (<code>dark_luxury</code>, <code>bright_minimal_studio</code>, <code>warm_editorial</code>, <code>cool_tech_cyber</code>, <code>natural_organic</code>), and AgX <code>view_look</code>.</p>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">4. <code>SurfaceSpec</code></h3>
+              <span class="pill pill-emerald">PBR &amp; Craft</span>
+            </div>
+            <p style="margin-bottom: 0;"><code>hero_material_class</code>, <code>smoothness_preset</code> (<code>mirror_gloss</code> 0.04, <code>satin_brushed</code> 0.22, <code>velvet_matte</code> 0.48, <code>architectural_rough</code> 0.72, or <code>custom</code>) + continuous <code>roughness_target</code> (<code>0.0–1.0</code>), <code>metallic_finish</code>, <code>bevel_precision</code>, <code>forbid_emissive_washout</code>.</p>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">5. <code>LightingSpec</code></h3>
+              <span class="pill pill-amber">Studio Rig</span>
+            </div>
+            <p style="margin-bottom: 0;"><code>lighting_rig</code>, <code>reflection_environment</code>, <code>dof_policy</code> (<code>tack_sharp_off</code> default), <code>min_light_count</code>.</p>
+          </div>
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">6. <code>GateConstraints</code> + Brand Rules</h3>
+              <span class="pill pill-rose">Compliance</span>
+            </div>
+            <p style="margin-bottom: 0;"><code>brand_name</code>, <code>physical_height_m</code>, <code>mandatory_elements</code>, <code>forbidden_elements</code>, <code>min_pbr_ratio</code>, <code>min_vertex_count</code>, <code>min_critic_overall_score</code>, <code>min_critic_criterion_score</code>, <code>forbid_critical_issues</code>, <code>forbid_major_issues</code>.</p>
+          </div>
+        </div>
+
+        <h3 id="sec-6-1">6.1 Brand Spec Import, Presets &amp; Prompt Compilation</h3>
+        <ul>
+          <li><strong>Built-in Presets</strong>: <code>luxury_fragrance_dark</code> (16:9), <code>consumer_tech_sleek</code> (16:9 FHD), <code>clean_skincare_vertical</code> (9:16 Vertical).</li>
+          <li><strong>Importer (<code>parse_brand_spec_document</code>)</strong>: Imports advertiser guidelines in <strong>JSON</strong>, <strong>YAML</strong> (<code>.yaml</code>/<code>.yml</code>), or <strong>Markdown/plain-text</strong> (<code>.md</code>/<code>.txt</code>) and normalizes them into <code>CommercialAdSpec</code>.</li>
+          <li><strong>Compiler (<code>compile_commercial_prompt</code>)</strong>: Merges the customer's creative brief with a deterministic <code>=== COMMERCIAL AD SPECIFICATION &amp; MANDATORY HARD GATES ===</code> directive block.</li>
+          <li><strong>11 Objective Spec Gate Checks (<code>evaluate_spec_gates</code>)</strong>: Enforces <code>resolution_exact</code>, <code>fps_exact</code>, <code>frame_count_exact</code>, <code>framing_safe_margin</code>, <code>motion_gate</code>, <code>pbr_material_gate</code>, <code>geometry_craft_gate</code>, <code>lighting_rig_gate</code>, <code>scale_target_gate</code>, <code>exposure_mood_gate</code> (matched to <code>color_mood</code> luminance/clipping envelopes), and <code>critic_score_gate</code>.</li>
+        </ul>
+      </section>
+
+      <!-- SECTION 7 -->
+      <section class="doc-section" id="sec-7">
+        <h2>7. Commercial 3D Studio UI &amp; Dual-Mode Customer Workflow <code>studio/</code> <code>ads_video_agent/spec_extractor.py</code></h2>
+        <p>
+          A FastAPI + dark-mode Lookdev &amp; Benchmark web workspace (<code>studio/app.py</code>, <code>studio/static/</code>) providing 5 workspaces (<code>Jobs &amp; Lookdev Inspector</code>, <code>+ New Job</code>, <code>Benchmark Suite</code>, <code>Leaderboard</code>, <code>Traces &amp; OTel</code>) and two explicit job creation flows:
+        </p>
+
+        <h3 id="sec-7-1">7.1 Dual-Mode Customer Creation &amp; Confirmation Gate</h3>
+        <div class="card-grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">Mode 1 &mdash; Smart Prompt Parse &amp; Confirm</h3>
+              <span class="pill pill-accent"><code>smart_parse</code></span>
+            </div>
+            <ol style="margin-bottom: 0;">
+              <li>Customer provides a rich commercial video prompt containing scene, video goal, format/pixels, motion, colors, smoothness, brand rules, and quality requirements.</li>
+              <li>A dedicated lightweight decision model (<code>ads_video_agent/spec_extractor.py</code>, configurable via <code>EXTRACTOR_PROVIDER</code> / <code>EXTRACTOR_MODEL</code> &mdash; defaults to <code>gemini-flash-lite-latest</code>, also supports local <code>unsloth</code>, <code>openai</code>, <code>deepseek</code>, and automatic offline <code>deterministic_fallback</code>) extracts <code>BriefExtractionResult</code> (<code>scene_summary</code>, <code>video_goal</code>, <code>normalized_scene_prompt</code>, <code>spec</code>, <code>extracted_fields</code>, <code>assumptions</code>) via <code>POST /api/specs/extract</code>.</li>
+              <li>Studio UI auto-maps all extracted parameters into the structured controls and displays an <strong>Intent &amp; Parameter Confirmation Card</strong> highlighting understood intent and inferred assumptions.</li>
+              <li>The customer reviews/modifies any parameter and must explicitly check the <strong>Confirmation Gate</strong> before <code>Launch Autonomous Generation</code> unlocks.</li>
+            </ol>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">Mode 2 &mdash; Simple Scene + Manual Form</h3>
+              <span class="pill pill-emerald"><code>manual_form</code></span>
+            </div>
+            <ol style="margin-bottom: 0;">
+              <li>Customer enters a brief scene description, selects a Brand Preset or imports a Brand Spec file (<code>.json</code>/<code>.yaml</code>/<code>.md</code>), and configures the 5 structured parameter groups directly.</li>
+              <li>Reviews the live compiled directive preview (<code>POST /api/specs/compile</code>), checks <strong>Confirm OK</strong>, and launches generation.</li>
+            </ol>
+          </div>
+        </div>
+
+        <h3 id="sec-7-2">7.2 Key Studio UI Inspection &amp; Handoff Features</h3>
+        <ul>
+          <li><strong>Jobs &amp; Lookdev Inspector</strong>: Side-by-side playback switcher between <strong>Local Eevee (<code>final.mp4</code>)</strong> and <strong>Colab Cycles 1080p (<code>final_cycles_1080p.mp4</code>)</strong>, reference vs. keyframe lightbox filmstrip, L2 Downstream Readiness matrix, <strong>Brand Spec &amp; Hard Gate Compliance</strong> card, L3 5&times;5 BARS Critic breakdown, Storyboard approval, <code>scene.py</code> viewer, interactive revision-to-revision unified diff, and inline <code>patch_job_script</code> follow-up revision form.</li>
+          <li><strong>Critic Endpoint Tester</strong>: <code>POST /api/critic/test-connection</code> probes Unsloth Studio / OpenAI / DeepSeek <code>/v1/models</code> live from the UI.</li>
+        </ul>
+      </section>
+
+      <!-- SECTION 8 -->
+      <section class="doc-section" id="sec-8">
+        <h2>8. Offline Cycles GPU Handoff via Google Colab Free Tier <code>scripts/cycles_render_entry.py</code> <code>notebooks/colab_cycles_render.ipynb</code></h2>
+        <p>
+          To bridge deterministic local Eevee pre-vis (<code>final.blend</code>) to photorealistic glass/liquid path tracing without requiring local NVIDIA GPUs:
+        </p>
+        <ul>
+          <li><strong><code>scripts/cycles_render_entry.py</code></strong>: Headless Blender 5.3 Cycles GPU renderer supporting <code>OPTIX</code> &rarr; <code>CUDA</code> auto-detection, GPU denoising (<code>OPTIX</code> / <code>OPENIMAGEDENOISE</code>), adaptive sampling, resumable PNG frame sequences (<code>--skip-existing</code>), fast keyframe pre-checks (<code>--only-frames 1,240</code>), and <code>--upgrade-cycles-glass</code> (restoring physical <code>IOR=1.50</code> crystal refraction, translucent <code>Volume Absorption</code> liquid lookdev, and multi-light shadows).</li>
+          <li><strong><code>notebooks/colab_cycles_render.ipynb</code></strong>: Reusable Google Colab Free Tier (<strong>Tesla T4 GPU</strong>) notebook that installs Blender 5.3.0 Linux x64, runs a 2-frame speed check, auto-paces 240-frame 1920&times;1080 rendering within Free Tier limits, encodes <code>CRF 17</code> H.264 MP4 via <code>ffmpeg</code>, and downloads the result.</li>
+          <li><strong>1-Click Studio UI Local MP4 &amp; Official Colab CLI / Notebook Workflow</strong>:
+            <ul>
+              <li><code>POST /api/jobs/{job_id}/revisions/{rev}/render-video</code>: 1-click local H.264 MP4 synthesis from any preview revision directly in Studio UI.</li>
+              <li><strong>Official <code>google-colab-cli</code> Direct T4 GPU Execution (<code>ads_video_agent/colab_cli_runner.py</code>)</strong>: Installed via <code>uv tool install google-colab-cli</code> (<code>colab new --gpu T4</code>, <code>colab upload</code>, <code>colab exec --timeout 0</code>, <code>colab download</code>, <code>colab stop</code>). Exposed via <code>GET /api/colab/status</code> and <code>POST /api/jobs/{job_id}/revisions/{rev}/render-colab-cli</code> for zero-manual-upload Free Tier T4 Cycles rendering once signed in (<code>colab sessions</code>).</li>
+              <li><code>+ New Job</code> <code>colab_cycles</code> mode &amp; <strong>Push to Colab Free Tier (T4 GPU)</strong> modal (<code>GET /api/jobs/{job_id}/revisions/{rev}/colab-notebook?width=&amp;height=&amp;fps=&amp;samples=&amp;upgrade_glass=&amp;save_to_drive=</code>): also supports manual <code>.ipynb</code> export + <code>POST /api/jobs/{job_id}/revisions/{rev}/upload-cycles-video</code> back-import.</li>
+            </ul>
+          </li>
+        </ul>
+      </section>
+
+      <!-- SECTION 9 -->
+      <section class="doc-section" id="sec-9">
+        <h2>9. OpenTelemetry (OTel) Standard Agent Tracing &amp; Observability <code>ads_video_agent/telemetry_otel.py</code></h2>
+        <p>
+          To make autonomous ADK agent runs, multi-provider LLM/Critic calls, Blender 5.3 renders, and L2/L4 governance decisions fully debuggable and auditable, the platform integrates <strong>OpenTelemetry (OTel)</strong> natively (<code>opentelemetry-api</code>, <code>opentelemetry-sdk</code>) with zero additional runtime dependencies.
+        </p>
+
+        <h3 id="sec-9-1">9.1 Unified OTel Architecture &amp; W3C Span Hierarchy</h3>
+        <p>
+          <code>init_otel_telemetry()</code> initializes a process-wide <code>TracerProvider</code> and <code>MeterProvider</code> tagged with standard OTel <code>Resource</code> attributes (<code>service.name</code>, <code>service.version</code>, <code>deployment.environment</code>, <code>host.arch</code>, <code>os.type</code>). Because Google ADK emits GenAI semantic-convention spans directly to the global <code>TracerProvider</code>, both <strong>ADK native spans</strong> (<code>invocation</code>, <code>agent_run</code>, <code>call_llm</code>, <code>execute_tool</code>) and <strong>domain pipeline spans</strong> share a single unified W3C 32-hex <code>trace_id</code>:
+        </p>
+
+        <div class="otel-tree" role="region" aria-label="OpenTelemetry W3C Span Hierarchy">
+          <div class="otel-tree-header">
+            <span>Unified W3C Trace Hierarchy (32-hex <code>trace_id</code>)</span>
+            <span>Relative Span Timeline</span>
+          </div>
+
+          <div class="otel-row">
+            <div class="otel-span-name"><span class="dot" style="background:#6366f1;"></span><strong>code2video.agent.session / code2video.benchmark.case</strong></div>
+            <div class="otel-bar-track"><div class="otel-bar bar-root"></div></div>
+            <div class="otel-desc">Root Span &middot; W3C <code>trace_id</code></div>
+          </div>
+
+          <div class="otel-row">
+            <div class="otel-span-name otel-indent-1"><span class="dot" style="background:#38bdf8;"></span>ADK invocation / agent_run / call_llm</div>
+            <div class="otel-bar-track"><div class="otel-bar bar-adk"></div></div>
+            <div class="otel-desc">Google ADK native GenAI spans + events</div>
+          </div>
+
+          <div class="otel-row">
+            <div class="otel-span-name otel-indent-2"><span class="dot" style="background:#7dd3fc;"></span>event: code2video.artifacts_injected</div>
+            <div class="otel-bar-track"><div class="otel-bar bar-event1"></div></div>
+            <div class="otel-desc">(ref_count, preview_count)</div>
+          </div>
+
+          <div class="otel-row">
+            <div class="otel-span-name otel-indent-2"><span class="dot" style="background:#fb7185;"></span>event: gen_ai.model_fallback</div>
+            <div class="otel-bar-track"><div class="otel-bar bar-event2"></div></div>
+            <div class="otel-desc">(503 primary &rarr; fallback model)</div>
+          </div>
+
+          <div class="otel-row">
+            <div class="otel-span-name otel-indent-1"><span class="dot" style="background:#a78bfa;"></span>code2video.spec.extract</div>
+            <div class="otel-bar-track"><div class="otel-bar bar-spec"></div></div>
+            <div class="otel-desc">Small-model or heuristic brief extraction</div>
+          </div>
+
+          <div class="otel-row">
+            <div class="otel-span-name otel-indent-1"><span class="dot" style="background:#34d399;"></span>code2video.blender.run / patch / render_final</div>
+            <div class="otel-bar-track"><div class="otel-bar bar-blender"></div></div>
+            <div class="otel-desc">Blender 5.3 + L2 gates + M14/M15/M16</div>
+          </div>
+
+          <div class="otel-row">
+            <div class="otel-span-name otel-indent-1"><span class="dot" style="background:#fbbf24;"></span>gen_ai.chat.critic</div>
+            <div class="otel-bar-track"><div class="otel-bar bar-critic"></div></div>
+            <div class="otel-desc">Multi-provider 5&times;5 BARS Vision Critic</div>
+          </div>
+
+          <div class="otel-row">
+            <div class="otel-span-name otel-indent-1"><span class="dot" style="background:#f472b6;"></span>code2video.colab.render</div>
+            <div class="otel-bar-track"><div class="otel-bar bar-colab"></div></div>
+            <div class="otel-desc">Colab Free Tier T4 GPU remote render</div>
+          </div>
+        </div>
+
+        <h3 id="sec-9-2">9.2 Full-Pipeline Span Coverage &amp; Security Redaction</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Span Name</th>
+                <th>Source Module</th>
+                <th>Key OTel Semantic Attributes (<code>gen_ai.*</code> / <code>code2video.*</code>)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>code2video.agent.session</code> / <code>code2video.benchmark.case</code></td>
+                <td><code>studio/app.py</code>, <code>benchmarks/runner.py</code></td>
+                <td><code>code2video.job_id</code>, <code>code2video.task_id</code>, <code>code2video.case_id</code>, <code>code2video.track</code>, <code>code2video.render.mode</code>, <code>gen_ai.request.model</code>, <code>code2video.status</code></td>
+              </tr>
+              <tr>
+                <td><code>code2video.spec.extract</code></td>
+                <td><code>ads_video_agent/spec_extractor.py</code></td>
+                <td><code>gen_ai.operation.name="chat"</code>, <code>gen_ai.system</code>, <code>gen_ai.request.model</code>, <code>gen_ai.response.model</code>, <code>code2video.extractor.provider</code>, <code>code2video.extractor.fallback_used</code>, <code>code2video.extractor.extracted_field_count</code></td>
+              </tr>
+              <tr>
+                <td><code>code2video.blender.run</code> / <code>patch</code> / <code>render_final</code></td>
+                <td><code>ads_video_agent/blender_tools.py</code></td>
+                <td><code>code2video.job_id</code>, <code>code2video.revision</code>, <code>code2video.render.mode</code>, <code>code2video.render.engine</code>, <code>code2video.render.backend</code>, <code>code2video.render.profile</code>, <code>code2video.l2.readiness_score</code>, <code>code2video.l2.cycles_ready</code>, <code>code2video.l2.bvh_penetrations</code>, <code>code2video.l4.param_ratio</code>, <code>code2video.l4.median_step_pct</code>, <code>code2video.l4.rollback_triggered</code></td>
+              </tr>
+              <tr>
+                <td><code>gen_ai.chat.critic</code></td>
+                <td><code>ads_video_agent/critic_tools.py</code></td>
+                <td><code>gen_ai.operation.name="chat"</code>, <code>gen_ai.system</code>, <code>gen_ai.request.model</code>, <code>gen_ai.response.model</code>, <code>gen_ai.usage.input_tokens</code>, <code>gen_ai.usage.output_tokens</code>, <code>code2video.critic.api_mode</code>, <code>code2video.critic.round</code>, <code>code2video.critic.image_max_dim</code>, <code>code2video.critic.reasoning_effort</code>, <code>code2video.critic.raw_image_bytes</code>, <code>code2video.critic.sent_image_bytes</code>, <code>code2video.critic.overall_score</code>, <code>code2video.critic.passed</code>, <code>code2video.critic.next_action</code>, <code>code2video.critic.structural_issues</code>, <code>code2video.critic.visual_prior_issues</code>, <code>code2video.critic.early_stop_triggered</code></td>
+              </tr>
+              <tr>
+                <td><code>code2video.colab.render</code></td>
+                <td><code>ads_video_agent/colab_cli_runner.py</code></td>
+                <td><code>code2video.colab.gpu</code>, <code>code2video.colab.samples</code>, <code>code2video.colab.width</code>, <code>code2video.colab.height</code>, <code>code2video.colab.fps</code>, <code>code2video.colab.session_name</code></td>
+              </tr>
+              <tr>
+                <td><code>HTTP {method} {path}</code></td>
+                <td><code>studio/app.py</code> (ASGI middleware)</td>
+                <td><code>http.request.method</code>, <code>url.path</code>, <code>http.response.status_code</code>; extracts incoming W3C <code>traceparent</code> header, returns <code>X-Trace-Id</code> response header, and skips high-frequency polling paths (<code>/api/health</code>, <code>/api/tasks</code>, <code>/api/otel/*</code>) unless <code>OTEL_TRACE_POLLING=1</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout callout-security">
+          <div class="callout-title">Secret Redaction Policy</div>
+          <p style="margin-bottom: 0;">
+            <code>set_span_attributes()</code> and exporters automatically drop secret-like attribute keys (<code>api_key</code>, <code>apikey</code>, <code>authorization</code>, <code>auth_token</code>, <code>access_token</code>, <code>refresh_token</code>, <code>secret</code>, <code>password</code>, <code>cookie</code>) and never record raw base64 image payloads (only byte sizes), while preserving standard GenAI token metrics (<code>gen_ai.usage.input_tokens</code>, <code>gen_ai.usage.output_tokens</code>).
+          </p>
+        </div>
+
+        <h3 id="sec-9-3">9.3 Exporters, Standard OTel Metrics &amp; Log Correlation</h3>
+        <ol>
+          <li><strong>Local JSONL &amp; Ring Buffer (<code>LocalJsonlSpanExporter</code>, enabled by default)</strong>:
+            <ul>
+              <li>Persists normalized OTel spans to <code>jobs/_otel/traces.jsonl</code> (overridable via <code>OTEL_LOCAL_TRACE_FILE</code>), archives job-tagged spans into <code>jobs/generated/&lt;job_id&gt;/otel_traces.jsonl</code>, and maintains a 600-span thread-safe in-memory ring buffer for instant Studio UI queries.</li>
+            </ul>
+          </li>
+          <li><strong>Standard OTLP/HTTP JSON v1.3 (<code>OtlpHttpJsonSpanExporter</code>, opt-in)</strong>:
+            <ul>
+              <li>Activated automatically when <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> (or <code>OTEL_EXPORTER_OTLP_TRACES_ENDPOINT</code>) is configured; exports <code>resourceSpans -&gt; scopeSpans -&gt; spans</code> JSON over <code>httpx</code> via <code>BatchSpanProcessor</code> with <code>OTEL_EXPORTER_OTLP_HEADERS</code> authentication&mdash;compatible out of the box with <strong>Jaeger</strong>, <strong>Grafana Tempo</strong>, <strong>Arize Phoenix</strong>, <strong>Langfuse</strong>, and <strong>OpenTelemetry Collector</strong>.</li>
+              <li>Optional terminal debugging via <code>OTEL_CONSOLE_EXPORT=true</code> (<code>ConsoleSpanExporter</code>).</li>
+            </ul>
+          </li>
+          <li><strong>Standard OTel Metrics (<code>MeterProvider</code> + <code>InMemoryMetricReader</code>)</strong>:
+            <ul>
+              <li>Counters: <code>code2video.agent.runs</code> (<code>status</code>, <code>mode</code>), <code>code2video.l4.rollbacks</code> (<code>reason</code>).</li>
+              <li>Histograms: <code>code2video.blender.duration_ms</code> (<code>mode</code>, <code>engine</code>, <code>backend</code>, <code>profile</code>, <code>status</code>), <code>code2video.critic.duration_ms</code> (<code>provider</code>, <code>api_mode</code>, <code>passed</code>), <code>code2video.critic.overall_score</code> (<code>provider</code>), <code>code2video.spec_extractor.duration_ms</code> (<code>provider</code>, <code>fallback</code>).</li>
+            </ul>
+          </li>
+          <li><strong>Log Correlation (<code>OtelTraceLogFilter</code>)</strong>:
+            <ul>
+              <li>Injects <code>otelTraceID</code>, <code>otelSpanID</code>, and <code>otelServiceName</code> onto Python <code>logging.LogRecord</code> objects whenever a span is active.</li>
+            </ul>
+          </li>
+        </ol>
+
+        <h3 id="sec-9-4">9.4 Studio UI Trace Waterfall Inspector &amp; OTel APIs</h3>
+        <ul>
+          <li><strong>Backend Endpoints (<code>studio/app.py</code>)</strong>:
+            <ul>
+              <li><code>GET /api/otel/status</code>: active OTel config, exporter status, trace/span counts, and live metrics snapshot.</li>
+              <li><code>GET /api/otel/traces?job_id=&amp;limit=50</code>: grouped traces ordered newest-first with root span name, duration, span/error counts, models, and <code>job_id</code>.</li>
+              <li><code>GET /api/otel/traces/{trace_id}?format=ui|otlp</code>: full parent-child waterfall tree (<code>depth</code>, <code>offset_ms</code>, <code>duration_ms</code>, attributes, events) or downloadable standard OTLP <code>trace_&lt;id&gt;.otlp.json</code> (<code>?format=otlp</code>).</li>
+              <li><code>GET /api/otel/metrics</code>: live OTel counter &amp; histogram summary.</li>
+            </ul>
+          </li>
+          <li><strong>Studio UI (<code>Traces &amp; OTel</code> Tab)</strong>:
+            <ul>
+              <li>Displays OTel status, live metric KPIs, <code>job_id</code>-filterable trace list, color-coded parent-child timeline waterfall (LLM/ADK, Blender, Critic, Colab, HTTP, Error), clickable Span Attribute &amp; Event inspector, 1-click <strong>&darr; Export OTLP JSON</strong>, and a <strong>&#128225; OTel Traces</strong> jump button from any Job Workspace.</li>
+            </ul>
+          </li>
+          <li><strong>Configuration (<code>.env</code>)</strong>: <code>OTEL_TRACES_ENABLED</code>, <code>OTEL_SERVICE_NAME</code>, <code>OTEL_DEPLOYMENT_ENV</code>, <code>OTEL_LOCAL_TRACE_FILE</code>, <code>OTEL_EXPORTER_OTLP_ENDPOINT</code>, <code>OTEL_EXPORTER_OTLP_HEADERS</code>, <code>OTEL_CONSOLE_EXPORT</code>.</li>
+        </ul>
+      </section>
+
+      <footer class="doc-footer">
+        <span>Product Commercial 3D Pre-vis &amp; Downstream Readiness Code2Video Benchmark &mdash; Design v1.0</span>
+        <span>Standalone HTML5 Specification &middot; Zero External Dependencies</span>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const themeBtn = document.getElementById("themeToggle");
+      const tocBtn = document.getElementById("tocToggle");
+      const sidebar = document.getElementById("sidebar");
+
+      function applyTheme(theme) {
+        root.setAttribute("data-theme", theme);
+        themeBtn.textContent = theme === "dark" ? "Light Mode" : "Dark Mode";
+        try {
+          localStorage.setItem("c2v_design_theme", theme);
+        } catch (e) {}
+      }
+
+      try {
+        const saved = localStorage.getItem("c2v_design_theme");
+        if (saved === "dark" || saved === "light") {
+          applyTheme(saved);
+        }
+      } catch (e) {}
+
+      themeBtn.addEventListener("click", function () {
+        const next = root.getAttribute("data-theme") === "dark" ? "light" : "dark";
+        applyTheme(next);
+      });
+
+      tocBtn.addEventListener("click", function () {
+        sidebar.classList.toggle("open");
+      });
+
+      const tocLinks = Array.from(document.querySelectorAll(".toc-link"));
+      const targets = tocLinks
+        .map(function (link) {
+          const id = link.getAttribute("href").slice(1);
+          return document.getElementById(id);
+        })
+        .filter(Boolean);
+
+      tocLinks.forEach(function (link) {
+        link.addEventListener("click", function () {
+          sidebar.classList.remove("open");
+        });
+      });
+
+      if ("IntersectionObserver" in window && targets.length > 0) {
+        const linkById = {};
+        tocLinks.forEach(function (link) {
+          linkById[link.getAttribute("href").slice(1)] = link;
+        });
+
+        const observer = new IntersectionObserver(
+          function (entries) {
+            entries.forEach(function (entry) {
+              if (entry.isIntersecting) {
+                tocLinks.forEach(function (l) { l.classList.remove("active"); });
+                const activeLink = linkById[entry.target.id];
+                if (activeLink) activeLink.classList.add("active");
+              }
+            });
+          },
+          { rootMargin: "-15% 0px -70% 0px", threshold: 0 }
+        );
+
+        targets.forEach(function (el) { observer.observe(el); });
+      }
+    })();
+  </script>
+</body>
+</html>
