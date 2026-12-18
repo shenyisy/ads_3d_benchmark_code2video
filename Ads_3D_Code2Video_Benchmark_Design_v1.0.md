@@ -135,6 +135,7 @@ The suite (`benchmarks/generate_seed_refs.py`, `benchmarks/cases/`) contains **9
 
 - **L1 (Execution & Artifacts)**: Python syntax check, Blender headless execution success, non-empty `final.blend`, `ffprobe`-validated `final.mp4` dimensions, frame count, and bitrate.
 - **L2 (Downstream Readiness, Phase 1 Deterministic Gates, Spec Gates & Edit Locality)**: `cycles_ready`, `i2v_ready`, `readiness_score`, `spec_gate`, `pbr_material_ratio`, `min_camera_view_ratio`, `motion_detected`, Phase 1 gates (`bvh_penetration_count`, `contact_vertical_gap_mm`, `contact_tangential_slip_mm`, `camera_trajectory_error_pct`, `camera_heading_error_deg`, `event_timing_error_frames`), `diff_changed_lines`, and `diff_ratio` (Track C). All 18 Code2Video optimization thresholds (`M01`–`M18`) and Phase 1–4 rollout status are centrally configured in `benchmarks/code2video_optimization_metrics.json` (loaded via `ads_video_agent/metrics_config.py` and exposed at `GET /api/metrics/config`).
+- **L2.5 (Open-Source VBench / VBench++ Video Benchmark — `ads_video_agent/video_benchmark.py`, `ads_video_agent/colab_cli_runner.py`)**: Objective MP4-level evaluation across 7 core VBench `custom_input` dimensions (`subject_consistency`, `background_consistency`, `temporal_flickering`, `motion_smoothness`, `dynamic_degree`, `aesthetic_quality`, `imaging_quality`) plus VBench++ reference subject fidelity (`i2v_subject`). Supports **three backends**: (1) **Local M1 GPU (`vbench_local_m1`)** running official VBench via isolated Python 3.11 `.venv-vbench` on PyTorch MPS (`PYTORCH_ENABLE_MPS_FALLBACK=1`), (2) **Colab Free Tier T4 GPU Auto-Push (`vbench_colab_t4`)** via `google-colab-cli` (auto-provisions T4 CUDA, uploads MP4 + ref, runs official VBench, downloads scores, and releases session; plus manual `GET .../vbench-colab-notebook` `.ipynb` fallback), and (3) **Fast Local VBench-Lite (`builtin_vbench_lite`)** (~0.4s CPU/`ffmpeg` zero-GPU fallback). Auto-runs after local/Colab MP4 synthesis (`CODE2VIDEO_AUTO_VIDEO_BENCHMARK=1`), exports OTel spans/metrics (`code2video.video_benchmark.eval`, `code2video.colab.vbench`, `code2video.vbench.overall_score`), and provides an interactive **VBench / VBench++** card in Studio UI (`POST /api/jobs/{job_id}/revisions/{rev}/video-benchmark`) with backend selector, dimension toggles, and side-by-side Local vs. Colab MP4 comparison.
 - **L3 (Multi-Provider Vision Critic)**: `critic_passed`, `overall_score`, `min_score`, per-criterion breakdown under independent `CRITIC_PROVIDER` / `CRITIC_MODEL`.
 - **L4 (Closed-Loop Refinement & Phase 2 Governance — `ads_video_agent/code_governance.py`)**:
   - `critic_rounds`, score improvement delta (`last_round - first_round`), end-to-end latency.
@@ -166,7 +167,7 @@ To move beyond unconstrained free-text prompting and align with real advertiser 
 
 ## 7. Commercial 3D Studio UI & Dual-Mode Customer Workflow (`studio/`, `ads_video_agent/spec_extractor.py`)
 
-A FastAPI + dark-mode Lookdev & Benchmark web workspace (`studio/app.py`, `studio/static/`) providing 4 workspaces (`Jobs & Lookdev Inspector`, `+ New Job`, `Benchmark Suite`, `Leaderboard`) and two explicit job creation flows:
+A FastAPI + dark-mode Lookdev & Benchmark web workspace (`studio/app.py`, `studio/static/`) providing 5 workspaces (`Jobs & Lookdev Inspector`, `+ New Job`, `Benchmark Suite`, `Leaderboard`, `Traces & OTel`) and two explicit job creation flows:
 
 ### 7.1 Dual-Mode Customer Creation & Confirmation Gate
 - **Mode 1 — Smart Prompt Parse & Confirm (`smart_parse`)**:
@@ -193,3 +194,61 @@ To bridge deterministic local Eevee pre-vis (`final.blend`) to photorealistic gl
   - `POST /api/jobs/{job_id}/revisions/{rev}/render-video`: 1-click local H.264 MP4 synthesis from any preview revision directly in Studio UI.
   - **Official `google-colab-cli` Direct T4 GPU Execution (`ads_video_agent/colab_cli_runner.py`)**: Installed via `uv tool install google-colab-cli` (`colab new --gpu T4`, `colab upload`, `colab exec --timeout 0`, `colab download`, `colab stop`). Exposed via `GET /api/colab/status` and `POST /api/jobs/{job_id}/revisions/{rev}/render-colab-cli` for zero-manual-upload Free Tier T4 Cycles rendering once signed in (`colab sessions`).
   - `+ New Job` `colab_cycles` mode & **Push to Colab Free Tier (T4 GPU)** modal (`GET /api/jobs/{job_id}/revisions/{rev}/colab-notebook?width=&height=&fps=&samples=&upgrade_glass=&save_to_drive=`): also supports manual `.ipynb` export + `POST /api/jobs/{job_id}/revisions/{rev}/upload-cycles-video` back-import.
+
+---
+
+## 9. OpenTelemetry (OTel) Standard Agent Tracing & Observability (`ads_video_agent/telemetry_otel.py`)
+
+To make autonomous ADK agent runs, multi-provider LLM/Critic calls, Blender 5.3 renders, and L2/L4 governance decisions fully debuggable and auditable, the platform integrates **OpenTelemetry (OTel)** natively (`opentelemetry-api`, `opentelemetry-sdk`) with zero additional runtime dependencies.
+
+### 9.1 Unified OTel Architecture & W3C Span Hierarchy
+
+`init_otel_telemetry()` initializes a process-wide `TracerProvider` and `MeterProvider` tagged with standard OTel `Resource` attributes (`service.name`, `service.version`, `deployment.environment`, `host.arch`, `os.type`). Because Google ADK emits GenAI semantic-convention spans directly to the global `TracerProvider`, both **ADK native spans** (`invocation`, `agent_run`, `call_llm`, `execute_tool`) and **domain pipeline spans** share a single unified W3C 32-hex `trace_id`:
+
+```text
+code2video.agent.session / code2video.benchmark.case   [Root Span · W3C trace_id]
+ ├── ADK invocation / agent_run / call_llm             [Google ADK native GenAI spans + events]
+ │    ├── event: code2video.artifacts_injected         (ref_count, preview_count)
+ │    └── event: gen_ai.model_fallback                 (503 primary -> fallback model)
+ ├── code2video.spec.extract                           [Small-model or heuristic brief extraction]
+ ├── code2video.blender.run / patch / render_final     [Blender 5.3 + L2 gates + M14/M15/M16]
+ ├── gen_ai.chat.critic                                [Multi-provider 5×5 BARS Vision Critic]
+ └── code2video.colab.render                           [Colab Free Tier T4 GPU remote render]
+```
+
+### 9.2 Full-Pipeline Span Coverage & Security Redaction
+
+| Span Name | Source Module | Key OTel Semantic Attributes (`gen_ai.*` / `code2video.*`) |
+| --- | --- | --- |
+| `code2video.agent.session` / `code2video.benchmark.case` | `studio/app.py`, `benchmarks/runner.py` | `code2video.job_id`, `code2video.task_id`, `code2video.case_id`, `code2video.track`, `code2video.render.mode`, `gen_ai.request.model`, `code2video.status` |
+| `code2video.spec.extract` | `ads_video_agent/spec_extractor.py` | `gen_ai.operation.name="chat"`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.response.model`, `code2video.extractor.provider`, `code2video.extractor.fallback_used`, `code2video.extractor.extracted_field_count` |
+| `code2video.blender.run` / `patch` / `render_final` | `ads_video_agent/blender_tools.py` | `code2video.job_id`, `code2video.revision`, `code2video.render.mode`, `code2video.render.engine`, `code2video.render.backend`, `code2video.render.profile`, `code2video.l2.readiness_score`, `code2video.l2.cycles_ready`, `code2video.l2.bvh_penetrations`, `code2video.l4.param_ratio`, `code2video.l4.median_step_pct`, `code2video.l4.rollback_triggered` |
+| `gen_ai.chat.critic` | `ads_video_agent/critic_tools.py` | `gen_ai.operation.name="chat"`, `gen_ai.system`, `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `code2video.critic.api_mode`, `code2video.critic.round`, `code2video.critic.image_max_dim`, `code2video.critic.reasoning_effort`, `code2video.critic.raw_image_bytes`, `code2video.critic.sent_image_bytes`, `code2video.critic.overall_score`, `code2video.critic.passed`, `code2video.critic.next_action`, `code2video.critic.structural_issues`, `code2video.critic.visual_prior_issues`, `code2video.critic.early_stop_triggered` |
+| `code2video.colab.render` | `ads_video_agent/colab_cli_runner.py` | `code2video.colab.gpu`, `code2video.colab.samples`, `code2video.colab.width`, `code2video.colab.height`, `code2video.colab.fps`, `code2video.colab.session_name` |
+| `HTTP {method} {path}` | `studio/app.py` (ASGI middleware) | `http.request.method`, `url.path`, `http.response.status_code`; extracts incoming W3C `traceparent` header, returns `X-Trace-Id` response header, and skips high-frequency polling paths (`/api/health`, `/api/tasks`, `/api/otel/*`) unless `OTEL_TRACE_POLLING=1` |
+
+- **Secret Redaction**: `set_span_attributes()` and exporters automatically drop secret-like attribute keys (`api_key`, `apikey`, `authorization`, `auth_token`, `access_token`, `refresh_token`, `secret`, `password`, `cookie`) and never record raw base64 image payloads (only byte sizes), while preserving standard GenAI token metrics (`gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`).
+
+### 9.3 Exporters, Standard OTel Metrics & Log Correlation
+
+1. **Local JSONL & Ring Buffer (`LocalJsonlSpanExporter`, enabled by default)**:
+   - Persists normalized OTel spans to `jobs/_otel/traces.jsonl` (overridable via `OTEL_LOCAL_TRACE_FILE`), archives job-tagged spans into `jobs/generated/<job_id>/otel_traces.jsonl`, and maintains a 600-span thread-safe in-memory ring buffer for instant Studio UI queries.
+2. **Standard OTLP/HTTP JSON v1.3 (`OtlpHttpJsonSpanExporter`, opt-in)**:
+   - Activated automatically when `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is configured; exports `resourceSpans -> scopeSpans -> spans` JSON over `httpx` via `BatchSpanProcessor` with `OTEL_EXPORTER_OTLP_HEADERS` authentication—compatible out of the box with **Jaeger**, **Grafana Tempo**, **Arize Phoenix**, **Langfuse**, and **OpenTelemetry Collector**.
+   - Optional terminal debugging via `OTEL_CONSOLE_EXPORT=true` (`ConsoleSpanExporter`).
+3. **Standard OTel Metrics (`MeterProvider` + `InMemoryMetricReader`)**:
+   - Counters: `code2video.agent.runs` (`status`, `mode`), `code2video.l4.rollbacks` (`reason`).
+   - Histograms: `code2video.blender.duration_ms` (`mode`, `engine`, `backend`, `profile`, `status`), `code2video.critic.duration_ms` (`provider`, `api_mode`, `passed`), `code2video.critic.overall_score` (`provider`), `code2video.spec_extractor.duration_ms` (`provider`, `fallback`).
+4. **Log Correlation (`OtelTraceLogFilter`)**:
+   - Injects `otelTraceID`, `otelSpanID`, and `otelServiceName` onto Python `logging.LogRecord` objects whenever a span is active.
+
+### 9.4 Studio UI Trace Waterfall Inspector & OTel APIs
+
+- **Backend Endpoints (`studio/app.py`)**:
+  - `GET /api/otel/status`: active OTel config, exporter status, trace/span counts, and live metrics snapshot.
+  - `GET /api/otel/traces?job_id=&limit=50`: grouped traces ordered newest-first with root span name, duration, span/error counts, models, and `job_id`.
+  - `GET /api/otel/traces/{trace_id}?format=ui|otlp`: full parent-child waterfall tree (`depth`, `offset_ms`, `duration_ms`, attributes, events) or downloadable standard OTLP `trace_<id>.otlp.json` (`?format=otlp`).
+  - `GET /api/otel/metrics`: live OTel counter & histogram summary.
+- **Studio UI (`Traces & OTel` Tab)**:
+  - Displays OTel status, live metric KPIs, `job_id`-filterable trace list, color-coded parent-child timeline waterfall (LLM/ADK, Blender, Critic, Colab, HTTP, Error), clickable Span Attribute & Event inspector, 1-click **↓ Export OTLP JSON**, and a **📡 OTel Traces** jump button from any Job Workspace.
+- **Configuration (`.env`)**: `OTEL_TRACES_ENABLED`, `OTEL_SERVICE_NAME`, `OTEL_DEPLOYMENT_ENV`, `OTEL_LOCAL_TRACE_FILE`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_CONSOLE_EXPORT`.

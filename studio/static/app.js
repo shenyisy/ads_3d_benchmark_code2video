@@ -14,6 +14,7 @@ const state = {
   specPresets: {},
   creationMode: "smart_parse",
   smartParsedOnce: false,
+  vbenchStatus: null,
 };
 
 function esc(str) {
@@ -60,6 +61,9 @@ function switchTab(tabName) {
   document.querySelectorAll(".tab-panel").forEach((p) => {
     p.classList.toggle("active", p.id === `tab-${tabName}`);
   });
+  if (tabName === "traces") {
+    loadOtelTraces();
+  }
 }
 
 async function loadHealth() {
@@ -80,6 +84,10 @@ async function loadHealth() {
 
     document.getElementById("badge-case-count").textContent = h.benchmark_case_count;
     document.getElementById("badge-run-count").textContent = h.benchmark_run_count;
+    const badgeTrace = document.getElementById("badge-trace-count");
+    if (badgeTrace && h.otel_trace_count !== undefined) {
+      badgeTrace.textContent = h.otel_trace_count;
+    }
     document.getElementById("active-task-count").textContent = h.active_tasks;
 
     const genInput = document.getElementById("create-gen-model");
@@ -259,9 +267,16 @@ async function renderJobWorkspace() {
   );
   const actionBtns = `
     ${hasPreviewFrames ? `<button id="btn-run-critic" class="btn ${criticCleared ? "" : "btn-primary"}" type="button">🔍 ${critic ? "Re-run Vision Critic" : "Run Vision Critic (Required)"}</button>` : ""}
+    ${revObj ? `<select id="local-render-preset" class="btn" style="padding:5px 8px;font-size:12px" title="Local Apple Silicon / GPU Render Preset">
+      <option value="CYCLES:fast" selected>Cycles Metal Fast (~2.2s/f, 75%→HD)</option>
+      <option value="CYCLES:balanced">Cycles Metal Balanced (~3.7s/f, 100%)</option>
+      <option value="BLENDER_EEVEE:balanced">Eevee Metal Optimized (~2.8s/f)</option>
+      <option value="CYCLES:quality">Cycles Metal Quality (64spp)</option>
+    </select>` : ""}
     ${revObj ? `<button id="btn-render-local-video" class="btn ${hasLocalMp4 || !criticCleared ? "" : "btn-primary"}" type="button" title="${criticCleared ? "" : "Run Vision Critic first to unlock final video render"}">${hasLocalMp4 ? "↻ Re-render Local MP4" : "▶ Render Local MP4"}</button>` : ""}
     ${revObj && revObj.blend_url ? `<a class="btn" href="${esc(revObj.blend_url)}" download>↓ final.blend</a>` : ""}
     ${revObj && revObj.colab_notebook_url ? `<button id="btn-open-colab-modal" class="btn btn-cyan" type="button">🚀 Push to Colab Free Tier (T4 GPU)</button>` : ""}
+    <button id="btn-view-job-traces" class="btn" type="button" title="Inspect OpenTelemetry traces for this job">📡 OTel Traces</button>
   `;
 
   // Readiness Checks Matrix
@@ -522,12 +537,15 @@ async function renderJobWorkspace() {
             : ""
         }
         <div class="muted" style="margin-top:10px">
-          Scale: ${telemetry.max_dimension_m ?? "—"}m · Engine: ${esc(telemetry.render_engine || "—")} · Raytracing: ${telemetry.eevee_raytracing ? "ON" : "OFF"} · PBR: ${telemetry.pbr_material_ratio ?? "—"} · Motion: ${telemetry.motion_detected ? "YES" : "NO"}
+          Scale: ${telemetry.max_dimension_m ?? "—"}m · Engine: ${esc(telemetry.render_engine || "—")}${telemetry.render_backend ? ` (${esc(telemetry.render_backend)}${telemetry.render_profile ? `/${esc(telemetry.render_profile)}` : ""})` : ""} · Raytracing: ${telemetry.eevee_raytracing ? "ON" : "OFF"} · PBR: ${telemetry.pbr_material_ratio ?? "—"} · Motion: ${telemetry.motion_detected ? "YES" : "NO"}
         </div>
       </div>
 
       <div class="card">${criticHtml}</div>
     </div>
+
+    <!-- L2.5 Open-Source Video Benchmark (VBench / VBench++) -->
+    <div class="card" id="vbench-card">${_renderVbenchCardHtml(revObj, videos)}</div>
 
     <!-- Storyboard -->
     <div class="card">${planHtml}</div>
@@ -618,18 +636,35 @@ async function renderJobWorkspace() {
     el.addEventListener("click", () => openLightbox(el.dataset.lightboxSrc, el.dataset.lightboxCap));
   });
 
+  const btnViewTraces = document.getElementById("btn-view-job-traces");
+  if (btnViewTraces) {
+    btnViewTraces.addEventListener("click", () => {
+      const filterInput = document.getElementById("trace-job-filter");
+      if (filterInput) filterInput.value = detail.job_id;
+      switchTab("traces");
+    });
+  }
+
+  _bindVbenchCardEvents(detail.job_id, revObj, videos);
+
   const triggerLocalVideoRender = async (btnEl) => {
     if (!revObj) return;
     const origText = btnEl.textContent;
     btnEl.disabled = true;
     btnEl.textContent = "Rendering MP4…";
     try {
+      const presetEl = document.getElementById("local-render-preset");
+      const presetVal = (presetEl && presetEl.value) ? presetEl.value : "CYCLES:fast";
+      const [renderEngine, renderProfile] = presetVal.split(":");
       const res = await apiJson(
         `/api/jobs/${encodeURIComponent(detail.job_id)}/revisions/${encodeURIComponent(revObj.revision)}/render-video`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ render_engine: "BLENDER_EEVEE" }),
+          body: JSON.stringify({
+            render_engine: renderEngine || "CYCLES",
+            render_profile: renderProfile || "fast",
+          }),
         }
       );
       document.getElementById("tasks-drawer").classList.remove("hidden");
@@ -1802,8 +1837,12 @@ function init() {
     }
   });
 
+  document.getElementById("btn-refresh-traces").addEventListener("click", () => loadOtelTraces());
+  document.getElementById("trace-job-filter").addEventListener("input", () => loadOtelTraces());
+
   setupCreateJobForm();
   loadSpecPresets();
+  loadVbenchStatus();
   loadHealth();
   loadJobs(true);
   loadBenchmarkCases();
@@ -1817,4 +1856,481 @@ function init() {
   }, 5000);
 }
 
+/* ---------- OpenTelemetry Traces & Waterfall Inspector ---------- */
+
+function _classifySpanKind(name, status) {
+  if (status === "ERROR") return "wf-err";
+  const low = String(name || "").toLowerCase();
+  if (low.includes("critic")) return "wf-critic";
+  if (low.includes("blender") || low.includes("render")) return "wf-blender";
+  if (low.includes("colab")) return "wf-colab";
+  if (low.includes("llm") || low.includes("gen_ai") || low.includes("agent") || low.includes("spec.extract")) return "wf-llm";
+  return "wf-http";
+}
+
+function _fmtMs(ms) {
+  if (ms === null || ms === undefined) return "—";
+  const v = Number(ms);
+  if (v < 1000) return `${v.toFixed(1)} ms`;
+  return `${(v / 1000).toFixed(2)} s`;
+}
+
+async function loadOtelTraces() {
+  const listEl = document.getElementById("trace-list");
+  const filterEl = document.getElementById("trace-job-filter");
+  const jobFilter = filterEl ? filterEl.value.trim() : "";
+
+  try {
+    const [statusData, tracesData] = await Promise.all([
+      apiJson("/api/otel/status"),
+      apiJson(`/api/otel/traces?limit=60${jobFilter ? `&job_id=${encodeURIComponent(jobFilter)}` : ""}`),
+    ]);
+
+    const badge = document.getElementById("otel-status-badge");
+    const meta = document.getElementById("otel-service-meta");
+    if (badge) {
+      badge.textContent = statusData.enabled ? "OTel Active" : "OTel Disabled";
+      badge.className = `badge ${statusData.enabled ? "pass" : "fail"}`;
+    }
+    if (meta) {
+      const otlpTxt = statusData.otlp_configured
+        ? `OTLP → ${statusData.otlp_endpoint}`
+        : "Local JSONL + In-Memory (set OTEL_EXPORTER_OTLP_ENDPOINT for Jaeger/Phoenix/Tempo)";
+      meta.textContent = `Service: ${statusData.service_name} · ${otlpTxt}`;
+    }
+
+    const strip = document.getElementById("otel-metrics-strip");
+    if (strip) {
+      const mList = (statusData.metrics_snapshot && statusData.metrics_snapshot.metrics) || [];
+      const cards = [
+        `<div class="kpi-card"><div class="kpi-label">Total Traces</div><div class="kpi-val">${esc(statusData.trace_count)}</div></div>`,
+        `<div class="kpi-card"><div class="kpi-label">Buffered Spans</div><div class="kpi-val">${esc(statusData.buffered_span_count)}</div></div>`,
+      ];
+      mList.forEach((m) => {
+        const pts = m.data_points || [];
+        if (!pts.length) return;
+        const first = pts[0];
+        let valTxt = "—";
+        if (first.type === "histogram") {
+          const totalCount = pts.reduce((a, p) => a + (p.count || 0), 0);
+          const totalSum = pts.reduce((a, p) => a + (p.sum || 0), 0);
+          const avg = totalCount ? totalSum / totalCount : 0;
+          valTxt = m.unit === "ms" ? `${_fmtMs(avg)} (${totalCount})` : `${avg.toFixed(2)} (${totalCount})`;
+        } else {
+          const sumVal = pts.reduce((a, p) => a + Number(p.value || 0), 0);
+          valTxt = String(sumVal);
+        }
+        cards.push(
+          `<div class="kpi-card"><div class="kpi-label">${esc(m.name.replace("code2video.", ""))}</div><div class="kpi-val" style="font-size:15px">${esc(valTxt)}</div></div>`
+        );
+      });
+      strip.innerHTML = cards.join("");
+    }
+
+    const traces = tracesData.traces || [];
+    const badgeCount = document.getElementById("badge-trace-count");
+    if (badgeCount && !jobFilter) badgeCount.textContent = traces.length;
+
+    if (!traces.length) {
+      listEl.innerHTML = `<div class="empty-state">No OTel traces recorded yet${jobFilter ? ` for job ${esc(jobFilter)}` : ""}. Run a Spec Extraction, Vision Critic, or Agent Job to see live traces.</div>`;
+      return;
+    }
+
+    listEl.innerHTML = traces
+      .map(
+        (t) => `
+      <div class="job-item ${state.selectedTraceId === t.trace_id ? "active" : ""}" data-trace-id="${esc(t.trace_id)}">
+        <div class="job-item-top">
+          <strong class="mono" style="font-size:12px">${esc(t.root_name)}</strong>
+          <span class="badge ${t.status === "ERROR" ? "fail" : "pass"}">${esc(t.status)}</span>
+        </div>
+        <div class="muted" style="font-size:11.5px;margin-top:4px">
+          ${_fmtMs(t.duration_ms)} · ${t.span_count} spans${t.job_id ? ` · ${esc(t.job_id)}` : ""}
+        </div>
+        <div class="mono muted" style="font-size:10.5px;margin-top:2px">${esc(t.trace_id.slice(0, 16))}… · ${esc(t.start_time)}</div>
+      </div>`
+      )
+      .join("");
+
+    listEl.querySelectorAll("[data-trace-id]").forEach((el) => {
+      el.addEventListener("click", () => selectTrace(el.dataset.traceId));
+    });
+
+    if (!state.selectedTraceId && traces.length) {
+      selectTrace(traces[0].trace_id);
+    }
+  } catch (err) {
+    if (listEl) listEl.innerHTML = `<div class="empty-state">Failed loading traces: ${esc(err.message)}</div>`;
+  }
+}
+
+async function selectTrace(traceId) {
+  state.selectedTraceId = traceId;
+  document.querySelectorAll("#trace-list [data-trace-id]").forEach((el) => {
+    el.classList.toggle("active", el.dataset.traceId === traceId);
+  });
+  const detailEl = document.getElementById("trace-detail");
+  if (!detailEl) return;
+  detailEl.innerHTML = `<div class="empty-state">Loading trace ${esc(traceId)}…</div>`;
+
+  try {
+    const tr = await apiJson(`/api/otel/traces/${encodeURIComponent(traceId)}`);
+    const totalMs = Math.max(Number(tr.duration_ms) || 1, 0.1);
+    const spans = tr.spans || [];
+
+    const rowsHtml = spans
+      .map((sp, idx) => {
+        const leftPct = Math.min(98, Math.max(0, (Number(sp.offset_ms || 0) / totalMs) * 100));
+        const widthPct = Math.min(100 - leftPct, Math.max(1.2, (Number(sp.duration_ms || 0) / totalMs) * 100));
+        const cls = _classifySpanKind(sp.name, sp.status_code);
+        const indent = Number(sp.depth || 0) * 16;
+        return `
+          <div class="waterfall-row ${idx === 0 ? "selected" : ""}" data-span-idx="${idx}">
+            <div class="waterfall-label" style="padding-left:${indent}px" title="${esc(sp.name)}">
+              <span class="mono">${esc(sp.name)}</span>
+              <span class="muted" style="font-size:11px;margin-left:6px">${_fmtMs(sp.duration_ms)}</span>
+            </div>
+            <div class="waterfall-track">
+              <div class="waterfall-bar ${cls}" style="left:${leftPct.toFixed(2)}%;width:${widthPct.toFixed(2)}%"></div>
+            </div>
+          </div>`;
+      })
+      .join("");
+
+    detailEl.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="mono">${esc(tr.root_name)}</h3>
+            <div class="muted mono" style="font-size:12px">
+              trace_id: ${esc(tr.trace_id)} · ${_fmtMs(tr.duration_ms)} · ${tr.span_count} spans${tr.job_id ? ` · job: ${esc(tr.job_id)}` : ""}
+            </div>
+          </div>
+          <div class="flex-row">
+            <span class="badge ${tr.status === "ERROR" ? "fail" : "pass"}">${esc(tr.status)}</span>
+            <a class="btn btn-cyan" href="/api/otel/traces/${encodeURIComponent(tr.trace_id)}?format=otlp" download>↓ Export OTLP JSON</a>
+          </div>
+        </div>
+        <div class="waterfall-container">${rowsHtml}</div>
+      </div>
+      <div class="card" id="span-inspector-card"></div>
+    `;
+
+    const renderInspector = (idx) => {
+      const sp = spans[idx];
+      const card = document.getElementById("span-inspector-card");
+      if (!sp || !card) return;
+      const attrs = sp.attributes || {};
+      const attrRows = Object.entries(attrs)
+        .map(
+          ([k, v]) => `<tr><td class="mono">${esc(k)}</td><td class="mono">${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`
+        )
+        .join("");
+      const eventsHtml = (sp.events || [])
+        .map(
+          (ev) => `<div class="muted mono" style="font-size:12px;margin-top:4px">• <strong>${esc(ev.name)}</strong> ${esc(JSON.stringify(ev.attributes || {}))}</div>`
+        )
+        .join("");
+      card.innerHTML = `
+        <div class="card-header">
+          <div>
+            <h3 class="mono">Span Inspector · ${esc(sp.name)}</h3>
+            <div class="muted mono" style="font-size:11.5px">span_id: ${esc(sp.span_id)} · parent: ${esc(sp.parent_span_id || "root")} · kind: ${esc(sp.kind)} · duration: ${_fmtMs(sp.duration_ms)}</div>
+          </div>
+          <span class="badge ${sp.status_code === "ERROR" ? "fail" : "pass"}">${esc(sp.status_code)}</span>
+        </div>
+        ${sp.status_message ? `<div class="muted" style="color:var(--red);margin-bottom:8px">${esc(sp.status_message)}</div>` : ""}
+        <table class="data-table span-attr-table">
+          <thead><tr><th>OTel Attribute</th><th>Value</th></tr></thead>
+          <tbody>${attrRows || `<tr><td colspan="2" class="muted">No attributes recorded.</td></tr>`}</tbody>
+        </table>
+        ${eventsHtml ? `<div style="margin-top:10px"><strong style="font-size:12px">Span Events</strong>${eventsHtml}</div>` : ""}
+      `;
+    };
+
+    detailEl.querySelectorAll(".waterfall-row").forEach((row) => {
+      row.addEventListener("click", () => {
+        detailEl.querySelectorAll(".waterfall-row").forEach((r) => r.classList.remove("selected"));
+        row.classList.add("selected");
+        renderInspector(Number(row.dataset.spanIdx));
+      });
+    });
+    if (spans.length) renderInspector(0);
+  } catch (err) {
+    detailEl.innerHTML = `<div class="empty-state">Failed loading trace detail: ${esc(err.message)}</div>`;
+  }
+}
+
 window.addEventListener("DOMContentLoaded", init);
+
+/* ---------- Interactive VBench / VBench++ Video Evaluation ---------- */
+
+const _DEFAULT_VBENCH_DIMS = [
+  { key: "subject_consistency", label: "Subject Consistency", threshold: 0.75 },
+  { key: "background_consistency", label: "Background Consistency", threshold: 0.75 },
+  { key: "temporal_flickering", label: "Temporal Flickering", threshold: 0.85 },
+  { key: "motion_smoothness", label: "Motion Smoothness", threshold: 0.75 },
+  { key: "dynamic_degree", label: "Dynamic Degree", threshold: 0.25 },
+  { key: "aesthetic_quality", label: "Aesthetic Quality", threshold: 0.55 },
+  { key: "imaging_quality", label: "Imaging Quality", threshold: 0.60 },
+  { key: "i2v_subject", label: "Ref Subject (VBench++)", threshold: 0.55 },
+];
+
+async function loadVbenchStatus() {
+  try {
+    state.vbenchStatus = await apiJson("/api/video-benchmark/status");
+  } catch (_) {
+    state.vbenchStatus = null;
+  }
+}
+
+function _renderVbenchReportBody(report) {
+  if (!report) {
+    return `<div class="muted" style="margin-top:10px;font-size:12.5px">No VBench evaluation recorded for this video yet. Select dimensions above and click <strong>Run VBench Evaluation</strong>.</div>`;
+  }
+  const overallPct = (Number(report.overall_score || 0) * 100).toFixed(1);
+  const perDim = report.per_dimension || {};
+  const barsHtml = Object.entries(perDim)
+    .map(([k, info]) => {
+      if (info.skipped || info.score === null || info.score === undefined) {
+        return `<div class="bar-row">
+          <div class="bar-row-head"><span>${esc(info.label || k)}</span><span class="muted">SKIPPED (${esc(info.note || "")})</span></div>
+        </div>`;
+      }
+      const pct = Math.min(100, Math.max(0, Number(info.score) * 100));
+      const thPct = Math.min(100, Math.max(0, Number(info.threshold || 0.5) * 100));
+      const badgeCls = info.passed ? "pass" : "fail";
+      return `<div class="bar-row">
+        <div class="bar-row-head">
+          <span><strong>${esc(info.label || k)}</strong> <span class="muted" style="font-size:11px">(${esc(k)})</span></span>
+          <span><strong class="mono">${pct.toFixed(1)}%</strong> <span class="muted" style="font-size:11px">/ gate ${thPct.toFixed(0)}%</span> <span class="badge ${badgeCls}" style="margin-left:4px">${info.passed ? "PASS" : "LOW"}</span></span>
+        </div>
+        <div class="bar-track" style="position:relative">
+          <div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${info.passed ? "var(--green)" : "var(--accent)"}"></div>
+          <div style="position:absolute;top:0;bottom:0;left:${thPct.toFixed(1)}%;width:2px;background:rgba(255,255,255,0.45)" title="Pass threshold ${thPct.toFixed(0)}%"></div>
+        </div>
+        <div class="bar-evidence">${esc(info.method || "")}${info.note ? ` — ${esc(info.note)}` : ""}</div>
+      </div>`;
+    })
+    .join("");
+
+  return `
+    <div class="three-col" style="margin-top:12px">
+      <div class="kpi-card">
+        <div class="kpi-label">Overall VBench Score</div>
+        <div class="kpi-val" style="color:${report.passed ? "var(--green)" : "var(--accent)"}">${overallPct}%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Gate &amp; Backend</div>
+        <div style="margin-top:4px">
+          <span class="badge ${report.passed ? "pass" : "fail"}">${report.passed ? "PASSED" : "NEEDS IMPROVEMENT"}</span>
+          <span class="badge cycles" style="margin-left:4px">${esc(report.backend_used)}${report.device ? ` · ${esc(report.device)}` : ""}</span>
+        </div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Evaluated Video</div>
+        <div class="mono" style="font-size:12px;margin-top:4px">${esc(report.video_filename)} · ${esc(report.elapsed_seconds)}s</div>
+      </div>
+    </div>
+    <div style="margin-top:12px">${barsHtml}</div>
+  `;
+}
+
+function _renderVbenchComparisonTable(reportsMap) {
+  const keys = Object.keys(reportsMap || {});
+  if (keys.length < 2) return "";
+  const [vA, vB] = keys;
+  const rA = reportsMap[vA];
+  const rB = reportsMap[vB];
+  const dimKeys = Array.from(new Set([...Object.keys(rA.per_dimension || {}), ...Object.keys(rB.per_dimension || {})]));
+  const rows = dimKeys
+    .map((dk) => {
+      const sA = rA.per_dimension && rA.per_dimension[dk] ? rA.per_dimension[dk].score : null;
+      const sB = rB.per_dimension && rB.per_dimension[dk] ? rB.per_dimension[dk].score : null;
+      const fmt = (v) => (v === null || v === undefined ? "—" : `${(v * 100).toFixed(1)}%`);
+      let deltaHtml = "—";
+      if (sA !== null && sA !== undefined && sB !== null && sB !== undefined) {
+        const d = (sB - sA) * 100;
+        const cls = d >= 0 ? "delta-pos" : "delta-neg";
+        deltaHtml = `<span class="mono ${cls}">${d >= 0 ? "+" : ""}${d.toFixed(1)}%</span>`;
+      }
+      return `<tr><td class="mono">${esc(dk)}</td><td class="mono">${fmt(sA)}</td><td class="mono">${fmt(sB)}</td><td>${deltaHtml}</td></tr>`;
+    })
+    .join("");
+  return `
+    <div style="margin-top:14px">
+      <h4 style="margin:0 0 8px;font-size:13px">Side-by-Side VBench Comparison (${esc(vA)} vs ${esc(vB)})</h4>
+      <table class="data-table">
+        <thead><tr><th>Dimension</th><th>${esc(vA)}</th><th>${esc(vB)}</th><th>Delta (${esc(vB)} − ${esc(vA)})</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+function _renderVbenchCardHtml(revObj, videos) {
+  const reportsMap = (revObj && revObj.video_benchmarks) || {};
+  const dims = (state.vbenchStatus && state.vbenchStatus.dimensions) || _DEFAULT_VBENCH_DIMS;
+  const officialOk = Boolean(state.vbenchStatus && state.vbenchStatus.official_vbench_available);
+  const colabT4Ok = Boolean(state.vbenchStatus && state.vbenchStatus.colab_t4_available);
+  const installCmd = (state.vbenchStatus && state.vbenchStatus.install_command) || "uv venv --python 3.11 .venv-vbench && uv pip install --python .venv-vbench/bin/python eva-decord vbench";
+
+  const videoOptions = (videos || [])
+    .map((v) => `<option value="${esc(v.filename)}">${esc(v.label)} (${esc(v.filename)})</option>`)
+    .join("");
+  const defaultVideo = videos && videos.length ? videos[0].filename : null;
+  const activeReport = (defaultVideo && reportsMap[defaultVideo]) || Object.values(reportsMap)[0] || null;
+  const jobId = state.selectedJobId || "";
+  const revName = revObj ? revObj.revision : "";
+  const nbHref =
+    jobId && revName && defaultVideo
+      ? `/api/jobs/${encodeURIComponent(jobId)}/revisions/${encodeURIComponent(revName)}/vbench-colab-notebook?video_filename=${encodeURIComponent(defaultVideo)}`
+      : "#";
+
+  const dimCheckboxes = dims
+    .map(
+      (d) => `<label class="vbench-dim-pill" title="${esc(d.description || d.label)}">
+        <input type="checkbox" class="vbench-dim-check" value="${esc(d.key)}" checked />
+        <span>${esc(d.label)}</span>
+      </label>`
+    )
+    .join("");
+
+  return `
+    <div class="card-header">
+      <div>
+        <h3>L2.5 Open-Source Video Benchmark (VBench / VBench++)</h3>
+        <div class="muted">Supports GPU Official VBench via <strong>Local M1 (PyTorch MPS)</strong> or <strong>Auto-Push to Colab Free Tier (T4 CUDA)</strong>, plus instant CPU VBench-Lite.</div>
+      </div>
+      <div class="flex-row" style="gap:6px;flex-wrap:wrap">
+        <span class="badge ${officialOk ? "pass" : "cycles"}">${officialOk ? "M1 MPS VBench Ready" : "Local Lite Ready"}</span>
+        <span class="badge ${colabT4Ok ? "pass" : "major"}">${colabT4Ok ? "Colab T4 GPU Ready" : "Colab T4: Sign In"}</span>
+      </div>
+    </div>
+    <div class="vbench-controls">
+      <select id="vbench-video-select" ${videos && videos.length ? "" : "disabled"}>
+        ${videoOptions || `<option value="">No rendered MP4 in this revision yet</option>`}
+      </select>
+      <select id="vbench-backend-select">
+        <option value="auto">Auto (${officialOk ? "Local M1 MPS VBench" : "Fast Local Lite"})</option>
+        <option value="vbench_local_m1">Local M1 GPU · Official VBench (PyTorch MPS)</option>
+        <option value="vbench_colab_t4">🚀 Colab Free Tier · T4 GPU Official VBench (Auto Push)</option>
+        <option value="builtin_vbench_lite">Fast Local VBench-Lite (~0.4s, No GPU)</option>
+      </select>
+      <button id="btn-run-vbench" type="button" class="btn btn-primary" ${videos && videos.length ? "" : "disabled"}>📊 Run VBench Evaluation</button>
+      ${
+        videos && videos.length
+          ? `<a id="btn-vbench-colab-nb" class="btn btn-cyan" href="${esc(nbHref)}" download title="Download ready-to-run Colab Free Tier T4 VBench notebook">↓ Colab VBench .ipynb</a>`
+          : ""
+      }
+      ${
+        !colabT4Ok
+          ? `<button id="btn-vbench-colab-signin" type="button" class="btn" title="Sign in to Google Colab CLI for 1-click Free Tier T4 GPU VBench">🔑 Sign In Colab T4</button>`
+          : ""
+      }
+      <span id="vbench-feedback" class="muted" style="font-size:12px"></span>
+    </div>
+    <div class="vbench-dim-grid">${dimCheckboxes}</div>
+    ${
+      !officialOk
+        ? `<details class="muted" style="margin-top:8px;font-size:12px"><summary style="cursor:pointer">Setup Local M1 GPU Official VBench (.venv-vbench, PyTorch MPS) — or use 🚀 Colab Free Tier T4 GPU above with zero local install</summary><pre class="code-box" style="margin-top:6px;padding:8px">${esc(installCmd)}</pre></details>`
+        : ""
+    }
+    <div id="vbench-report-container">${_renderVbenchReportBody(activeReport)}</div>
+    ${_renderVbenchComparisonTable(reportsMap)}
+  `;
+}
+
+function _bindVbenchCardEvents(jobId, revObj, videos) {
+  if (!revObj) return;
+  const reportsMap = revObj.video_benchmarks || {};
+  const vidSel = document.getElementById("vbench-video-select");
+  const backSel = document.getElementById("vbench-backend-select");
+  const runBtn = document.getElementById("btn-run-vbench");
+  const fb = document.getElementById("vbench-feedback");
+  const container = document.getElementById("vbench-report-container");
+  const nbLink = document.getElementById("btn-vbench-colab-nb");
+  const signInBtn = document.getElementById("btn-vbench-colab-signin");
+
+  const syncNbHref = () => {
+    if (!nbLink || !vidSel || !vidSel.value) return;
+    const dims = Array.from(document.querySelectorAll(".vbench-dim-check:checked")).map((el) => el.value);
+    nbLink.href =
+      `/api/jobs/${encodeURIComponent(jobId)}/revisions/${encodeURIComponent(revObj.revision)}/vbench-colab-notebook` +
+      `?video_filename=${encodeURIComponent(vidSel.value)}` +
+      (dims.length ? `&dimensions=${encodeURIComponent(dims.join(","))}` : "");
+  };
+
+  if (vidSel && container) {
+    vidSel.addEventListener("change", () => {
+      const rep = reportsMap[vidSel.value] || null;
+      container.innerHTML = _renderVbenchReportBody(rep);
+      syncNbHref();
+    });
+  }
+  document.querySelectorAll(".vbench-dim-check").forEach((cb) => cb.addEventListener("change", syncNbHref));
+
+  if (signInBtn) {
+    signInBtn.addEventListener("click", () => {
+      const openColabBtn = document.getElementById("btn-open-colab-modal");
+      if (openColabBtn) openColabBtn.click();
+    });
+  }
+
+  if (runBtn) {
+    runBtn.addEventListener("click", async () => {
+      const videoFilename = vidSel ? vidSel.value : "";
+      if (!videoFilename) return;
+      const backend = backSel ? backSel.value : "auto";
+      const dims = Array.from(document.querySelectorAll(".vbench-dim-check:checked")).map((el) => el.value);
+      if (!dims.length) {
+        if (fb) fb.textContent = "Please select at least 1 VBench dimension.";
+        return;
+      }
+      runBtn.disabled = true;
+      if (fb) {
+        fb.textContent =
+          backend === "vbench_colab_t4"
+            ? `Pushing ${videoFilename} to Colab Free Tier T4 GPU (${dims.length} dims)…`
+            : `Evaluating ${videoFilename} (${backend}, ${dims.length} dims)…`;
+      }
+      try {
+        const res = await apiJson(
+          `/api/jobs/${encodeURIComponent(jobId)}/revisions/${encodeURIComponent(revObj.revision)}/video-benchmark`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ video_filename: videoFilename, backend, dimensions: dims }),
+          }
+        );
+        document.getElementById("tasks-drawer").classList.remove("hidden");
+        loadTasks();
+        const poll = setInterval(async () => {
+          try {
+            const t = await apiJson(`/api/tasks/${encodeURIComponent(res.task_id)}`);
+            loadTasks();
+            if (fb && t.events && t.events.length && t.status === "running") {
+              fb.textContent = t.events[t.events.length - 1];
+            }
+            if (t.status === "completed" || t.status === "failed") {
+              clearInterval(poll);
+              runBtn.disabled = false;
+              if (t.status === "completed") {
+                if (fb) fb.textContent = "VBench evaluation complete! Refreshing…";
+                await selectJob(jobId, revObj.revision);
+              } else {
+                if (fb) fb.textContent = `VBench failed: ${t.error || "Unknown error"}`;
+              }
+            }
+          } catch (_) {
+            clearInterval(poll);
+            runBtn.disabled = false;
+          }
+        }, 1500);
+      } catch (err) {
+        runBtn.disabled = false;
+        if (fb) fb.textContent = `Error: ${err.message}`;
+      }
+    });
+  }
+}

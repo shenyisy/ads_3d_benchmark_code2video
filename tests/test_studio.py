@@ -507,6 +507,13 @@ class StudioApiTests(unittest.TestCase):
         self.assertEqual(ext_payload["total_frames"], 240)
         self.assertIn("1080x1920", ext_payload["compiled_prompt"])
 
+        # Local render profile request model accepts CYCLES + fast/balanced/quality
+        from studio.app import RenderVideoRequest
+
+        req_fast = RenderVideoRequest(render_engine="CYCLES", render_profile="fast")
+        self.assertEqual(req_fast.render_engine, "CYCLES")
+        self.assertEqual(req_fast.render_profile, "fast")
+
 
 if __name__ == "__main__":
     unittest.main()

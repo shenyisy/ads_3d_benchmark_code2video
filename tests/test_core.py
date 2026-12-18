@@ -1650,6 +1650,28 @@ Forbidden:
         self.assertEqual(res_fb.spec.deliverable.aspect_preset, "16:9_fhd")
         self.assertTrue(any("deterministic parser" in a for a in res_fb.assumptions))
 
+    def test_build_sandboxed_env_propagates_local_metal_render_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(
+                os.environ,
+                {
+                    "CODE2VIDEO_RENDER_ENGINE": "CYCLES",
+                    "CODE2VIDEO_LOCAL_RENDER_PROFILE": "fast",
+                    "CODE2VIDEO_CYCLES_UPGRADE_GLASS": "1",
+                    "CODE2VIDEO_HW_ENCODE": "1",
+                    "CODE2VIDEO_METALRT": "ON",
+                    "GOOGLE_API_KEY": "should-not-leak",
+                },
+                clear=False,
+            ):
+                env = blender_tools.build_sandboxed_env(Path(tmp), mode="final")
+        self.assertEqual(env.get("CODE2VIDEO_RENDER_ENGINE"), "CYCLES")
+        self.assertEqual(env.get("CODE2VIDEO_LOCAL_RENDER_PROFILE"), "fast")
+        self.assertEqual(env.get("CODE2VIDEO_CYCLES_UPGRADE_GLASS"), "1")
+        self.assertEqual(env.get("CODE2VIDEO_HW_ENCODE"), "1")
+        self.assertEqual(env.get("CODE2VIDEO_METALRT"), "ON")
+        self.assertNotIn("GOOGLE_API_KEY", env)
+
 
 if __name__ == "__main__":
     unittest.main()

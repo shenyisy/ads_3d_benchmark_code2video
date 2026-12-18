@@ -14,6 +14,7 @@ from google.adk.models.llm_response import LlmResponse
 from google.genai import errors as genai_errors
 from google.genai import types
 
+from . import telemetry_otel
 from .asset_tools import (
     list_3d_assets,
     read_3d_asset_report,
@@ -85,6 +86,15 @@ async def inject_multimodal_artifacts_callback(
             ref_loaded += 1
         if ref_loaded > 0:
             llm_request.contents.append(types.Content(role="user", parts=ref_parts))
+            try:
+                from opentelemetry import trace as _otel_trace
+
+                _otel_trace.get_current_span().add_event(
+                    "code2video.artifacts_injected",
+                    {"artifact_kind": "reference", "count": ref_loaded},
+                )
+            except Exception:
+                pass
 
     pending_previews = callback_context.state.get("pending_preview_artifacts")
     if pending_previews:
@@ -112,6 +122,15 @@ async def inject_multimodal_artifacts_callback(
             preview_loaded += 1
         if preview_loaded > 0:
             llm_request.contents.append(types.Content(role="user", parts=preview_parts))
+            try:
+                from opentelemetry import trace as _otel_trace
+
+                _otel_trace.get_current_span().add_event(
+                    "code2video.artifacts_injected",
+                    {"artifact_kind": "preview", "count": preview_loaded},
+                )
+            except Exception:
+                pass
 
 
 async def fallback_on_unavailable_callback(
@@ -133,6 +152,15 @@ async def fallback_on_unavailable_callback(
         primary_id,
         fallback_id,
     )
+    try:
+        from opentelemetry import trace as _otel_trace
+
+        _otel_trace.get_current_span().add_event(
+            "gen_ai.model_fallback",
+            {"primary_model": str(primary_id), "fallback_model": str(fallback_id), "http_status": 503},
+        )
+    except Exception:
+        pass
     fallback_req = llm_request.model_copy(update={"model": fallback_id})
     fallback_llm = Gemini(
         model=fallback_id,
@@ -150,6 +178,7 @@ async def fallback_on_unavailable_callback(
 
 def create_agent(model_name: str | None = None) -> Agent:
     """Construct an ads_video_agent instance configured for a specific Gemini generator model."""
+    telemetry_otel.init_otel_telemetry()
     resolved_model = (model_name or os.getenv("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)).strip()
     return Agent(
         name="ads_video_agent",

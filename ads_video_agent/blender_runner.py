@@ -13,7 +13,10 @@ import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -33,6 +36,8 @@ PREVIEW_RES_Y = 720
 PREVIEW_SAMPLES = 32
 DEFAULT_FINAL_MAX_SAMPLES = 48
 DEFAULT_VIDEO_CRF = "PERC_LOSSLESS"
+DEFAULT_LOCAL_RENDER_PROFILE = "balanced"
+DEFAULT_LOCAL_FFMPEG = "/Users/hike/.local/bin/ffmpeg"
 NON_BLANK_THRESHOLD = 0.005
 MIN_SCALE_M = 0.02
 MAX_SCALE_M = 15.0
@@ -1289,16 +1294,134 @@ def _get_int_env(name: str, default: int, min_val: int, max_val: int) -> int:
     return max(min_val, min(val, max_val))
 
 
-def _configure_eevee_quality(scene: bpy.types.Scene, *, is_final: bool) -> None:
-    """Enable Eevee 5.3 raytracing, denoised screen tracing, and crisp shadows."""
+def _get_render_profile() -> str:
+    raw = os.environ.get("CODE2VIDEO_LOCAL_RENDER_PROFILE", DEFAULT_LOCAL_RENDER_PROFILE).strip().lower()
+    if raw in ("fast", "balanced", "quality"):
+        return raw
+    return DEFAULT_LOCAL_RENDER_PROFILE
+
+
+def _resolve_ffmpeg_bin() -> str | None:
+    on_path = shutil.which("ffmpeg")
+    if on_path:
+        return on_path
+    local_bin = Path(DEFAULT_LOCAL_FFMPEG)
+    if local_bin.is_file() and os.access(local_bin, os.X_OK):
+        return str(local_bin)
+    return None
+
+
+def _supports_videotoolbox(ffmpeg_bin: str) -> bool:
+    if sys.platform != "darwin":
+        return False
+    try:
+        proc = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            stdin=subprocess.DEVNULL,
+        )
+        return proc.returncode == 0 and "h264_videotoolbox" in (proc.stdout or "")
+    except (subprocess.SubprocessError, OSError):
+        return False
+
+
+def _upgrade_materials_and_lights_for_cycles() -> None:
+    """Restore physical glass IOR, translucent liquid absorption, and studio light shadows for Cycles."""
+    for mat in bpy.data.materials:
+        nt = getattr(mat, "node_tree", None)
+        if nt is None:
+            continue
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            continue
+
+        mat_name_l = mat.name.lower()
+        tw_in = bsdf.inputs.get("Transmission Weight")
+        ior_in = bsdf.inputs.get("IOR")
+        rough_in = bsdf.inputs.get("Roughness")
+        emit_in = bsdf.inputs.get("Emission Strength")
+
+        if tw_in is not None and float(tw_in.default_value) > 0.3:
+            if ior_in is not None and float(ior_in.default_value) < 1.3:
+                ior_in.default_value = 1.50
+            if rough_in is not None and float(rough_in.default_value) > 0.015:
+                rough_in.default_value = 0.01
+            if "glass" in mat_name_l and "tube" not in mat_name_l:
+                base_in = bsdf.inputs.get("Base Color")
+                if base_in is not None and not base_in.is_linked:
+                    base_in.default_value = (0.985, 0.86, 0.62, 1.0)
+
+        if "liquid" in mat_name_l:
+            if tw_in is not None and float(tw_in.default_value) < 0.2:
+                tw_in.default_value = 0.82
+            if ior_in is not None:
+                ior_in.default_value = 1.36
+            if rough_in is not None and not rough_in.is_linked:
+                rough_in.default_value = 0.03
+            if emit_in is not None:
+                emit_in.default_value = 0.0
+
+            base_in = bsdf.inputs.get("Base Color")
+            if base_in is not None:
+                for link in list(base_in.links):
+                    nt.links.remove(link)
+                base_in.default_value = (0.95, 0.45, 0.04, 1.0)
+
+            out_node = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+            if out_node is not None and not out_node.inputs["Volume"].is_linked:
+                vol_abs = nt.nodes.new("ShaderNodeVolumeAbsorption")
+                vol_abs.inputs["Color"].default_value = (0.86, 0.28, 0.015, 1.0)
+                vol_abs.inputs["Density"].default_value = 34.0
+                nt.links.new(vol_abs.outputs["Volume"], out_node.inputs["Volume"])
+
+    for obj in bpy.data.objects:
+        if obj.type != "LIGHT" or obj.data is None:
+            continue
+        name_l = obj.name.lower()
+        if "backdrop" in name_l or "softfill" in name_l:
+            continue
+        if hasattr(obj.data, "use_shadow"):
+            obj.data.use_shadow = True
+
+
+def _configure_eevee_quality(scene: bpy.types.Scene, *, is_final: bool) -> dict:
+    """Configure Eevee 5.3 raytracing, denoised screen tracing, and Apple Silicon tuned shadows."""
+    profile = _get_render_profile()
     scene.render.engine = "BLENDER_EEVEE"
+    if hasattr(scene.render, "use_persistent_data"):
+        scene.render.use_persistent_data = True
+    if hasattr(scene.render, "use_lock_interface"):
+        scene.render.use_lock_interface = True
+
+    if profile == "fast":
+        res_scale = "2"
+        trace_quality = 0.25
+        shadow_rays = 1
+        shadow_steps = 4
+        default_samples = 24 if is_final else 16
+    elif profile == "quality":
+        res_scale = "1"
+        trace_quality = 0.5
+        shadow_rays = 3 if is_final else 2
+        shadow_steps = 8
+        default_samples = _get_final_max_samples() if is_final else 32
+    else:
+        # balanced (default): ~1.87x faster than full-res raytracing on M1 with denoised GI/reflections
+        res_scale = "2"
+        trace_quality = 0.35 if is_final else 0.25
+        shadow_rays = 2
+        shadow_steps = 6
+        default_samples = 32 if is_final else 24
+
     eevee = scene.eevee
     if hasattr(eevee, "use_raytracing"):
         eevee.use_raytracing = True
     if hasattr(eevee, "ray_tracing_options"):
         rto = eevee.ray_tracing_options
         if hasattr(rto, "resolution_scale"):
-            rto.resolution_scale = "1"
+            rto.resolution_scale = res_scale
         if hasattr(rto, "use_denoise"):
             rto.use_denoise = True
         if hasattr(rto, "denoise_spatial"):
@@ -1308,11 +1431,11 @@ def _configure_eevee_quality(scene: bpy.types.Scene, *, is_final: bool) -> None:
         if hasattr(rto, "denoise_bilateral"):
             rto.denoise_bilateral = True
         if hasattr(rto, "screen_trace_quality"):
-            rto.screen_trace_quality = max(float(rto.screen_trace_quality), 0.5)
+            rto.screen_trace_quality = trace_quality
     if hasattr(eevee, "shadow_ray_count"):
-        eevee.shadow_ray_count = max(int(eevee.shadow_ray_count), 3 if is_final else 2)
+        eevee.shadow_ray_count = shadow_rays
     if hasattr(eevee, "shadow_step_count"):
-        eevee.shadow_step_count = max(int(eevee.shadow_step_count), 8)
+        eevee.shadow_step_count = shadow_steps
     if hasattr(eevee, "shadow_resolution_scale"):
         eevee.shadow_resolution_scale = 1.0
 
@@ -1330,57 +1453,161 @@ def _configure_eevee_quality(scene: bpy.types.Scene, *, is_final: bool) -> None:
         if has_transmission and hasattr(mat, "use_raytrace_refraction"):
             mat.use_raytrace_refraction = True
 
+    return {
+        "render_backend": "METAL" if sys.platform == "darwin" else "GPU",
+        "render_device": "GPU",
+        "render_profile": profile,
+        "render_scale_pct": 100,
+        "persistent_data": bool(getattr(scene.render, "use_persistent_data", False)),
+        "default_samples": default_samples,
+    }
 
-def _configure_cycles_quality(scene: bpy.types.Scene, *, is_final: bool) -> int:
-    """Configure Cycles with OpenImageDenoise when requested via CODE2VIDEO_RENDER_ENGINE=CYCLES."""
+
+def _configure_cycles_quality(scene: bpy.types.Scene, *, is_final: bool) -> tuple[int, dict]:
+    """Configure Cycles with GPU acceleration (OptiX/CUDA/MetalRT), GPU OIDN, adaptive sampling & persistent data."""
+    profile = _get_render_profile()
     scene.render.engine = "CYCLES"
+    if hasattr(scene.render, "use_persistent_data"):
+        scene.render.use_persistent_data = True
+    if hasattr(scene.render, "use_lock_interface"):
+        scene.render.use_lock_interface = True
+
     cycles = scene.cycles
+    backend_used = "CPU"
+    enabled_devices: list[str] = []
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        for backend in ("OPTIX", "CUDA", "METAL", "HIP", "ONEAPI"):
+            try:
+                prefs.compute_device_type = backend
+                if backend == "METAL" and hasattr(prefs, "metalrt"):
+                    metalrt_pref = os.environ.get("CODE2VIDEO_METALRT", "ON").strip().upper() or "ON"
+                    if metalrt_pref in ("ON", "OFF", "AUTO"):
+                        prefs.metalrt = metalrt_pref
+                prefs.refresh_devices()
+            except Exception:
+                continue
+            gpu_devices = [d for d in prefs.devices if d.type != "CPU"]
+            if gpu_devices:
+                for d in prefs.devices:
+                    d.use = d.type != "CPU"
+                    if d.use:
+                        enabled_devices.append(f"{d.name} ({d.type})")
+                backend_used = backend
+                break
+        cycles.device = "GPU" if enabled_devices else "CPU"
+    except Exception:
+        cycles.device = "CPU"
+
     if hasattr(cycles, "use_denoising"):
         cycles.use_denoising = True
     if hasattr(cycles, "denoiser"):
         denoiser_items = {
             e.identifier for e in cycles.bl_rna.properties["denoiser"].enum_items
         }
-        if "OPENIMAGEDENOISE" in denoiser_items:
+        if backend_used == "OPTIX" and "OPTIX" in denoiser_items:
+            cycles.denoiser = "OPTIX"
+        elif "OPENIMAGEDENOISE" in denoiser_items:
             cycles.denoiser = "OPENIMAGEDENOISE"
-
-    device_set = False
-    try:
-        prefs = bpy.context.preferences.addons["cycles"].preferences
-        prefs.compute_device_type = "METAL"
-        prefs.refresh_devices()
-        gpu_devices = [d for d in prefs.devices if d.type != "CPU"]
-        if gpu_devices:
-            for d in prefs.devices:
-                d.use = d.type != "CPU"
-            cycles.device = "GPU"
-            device_set = True
-    except Exception:
-        device_set = False
-    if not device_set:
-        cycles.device = "CPU"
+    if hasattr(cycles, "denoising_use_gpu"):
+        cycles.denoising_use_gpu = cycles.device == "GPU"
+    if hasattr(cycles, "denoising_input_passes"):
+        cycles.denoising_input_passes = "RGB_ALBEDO_NORMAL"
+    if hasattr(cycles, "denoising_prefilter"):
+        cycles.denoising_prefilter = "ACCURATE" if profile == "quality" else "FAST"
 
     max_samples = _get_final_max_samples()
-    samples = min(64, max_samples) if is_final else 32
+    if profile == "fast":
+        scale_pct = 75 if is_final else 100
+        adaptive_threshold = 0.035
+        adaptive_min_samples = 8
+        samples = min(32, max_samples) if is_final else 24
+        bounces = {
+            "max_bounces": 6,
+            "diffuse_bounces": 2,
+            "glossy_bounces": 3,
+            "transmission_bounces": 6,
+            "transparent_max_bounces": 4,
+            "volume_bounces": 1,
+        }
+    elif profile == "quality":
+        scale_pct = 100
+        adaptive_threshold = 0.015 if is_final else 0.025
+        adaptive_min_samples = 12
+        samples = min(64, max_samples) if is_final else 32
+        bounces = {
+            "max_bounces": 12,
+            "diffuse_bounces": 4,
+            "glossy_bounces": 6,
+            "transmission_bounces": 12,
+            "transparent_max_bounces": 8,
+            "volume_bounces": 2,
+        }
+    else:
+        scale_pct = 100
+        adaptive_threshold = 0.025 if is_final else 0.035
+        adaptive_min_samples = 8
+        samples = min(48, max_samples) if is_final else 32
+        bounces = {
+            "max_bounces": 8,
+            "diffuse_bounces": 3,
+            "glossy_bounces": 4,
+            "transmission_bounces": 8,
+            "transparent_max_bounces": 6,
+            "volume_bounces": 1,
+        }
+
     cycles.samples = samples
-    return samples
+    if hasattr(cycles, "use_adaptive_sampling"):
+        cycles.use_adaptive_sampling = True
+    if hasattr(cycles, "adaptive_threshold"):
+        cycles.adaptive_threshold = adaptive_threshold
+    if hasattr(cycles, "adaptive_min_samples"):
+        cycles.adaptive_min_samples = adaptive_min_samples
+
+    common_cycles = {
+        **bounces,
+        "caustics_reflective": False,
+        "caustics_refractive": False,
+        "sample_clamp_indirect": 8.0,
+        "use_light_tree": True,
+    }
+    for attr, val in common_cycles.items():
+        if hasattr(cycles, attr):
+            setattr(cycles, attr, val)
+
+    upgrade_glass = os.environ.get("CODE2VIDEO_CYCLES_UPGRADE_GLASS", "1").strip().lower()
+    if upgrade_glass not in ("0", "false", "off"):
+        _upgrade_materials_and_lights_for_cycles()
+
+    return samples, {
+        "render_backend": backend_used,
+        "render_device": cycles.device,
+        "render_devices": enabled_devices,
+        "render_profile": profile,
+        "render_scale_pct": scale_pct,
+        "persistent_data": bool(getattr(scene.render, "use_persistent_data", False)),
+        "adaptive_threshold": adaptive_threshold,
+        "denoising_use_gpu": bool(getattr(cycles, "denoising_use_gpu", False)),
+    }
 
 
 def _render_preview(
     scene: bpy.types.Scene, output_dir: Path, frames: list[int]
-) -> tuple[bool, list[dict]]:
+) -> tuple[bool, list[dict], dict]:
     preview_dir = output_dir / "preview"
     preview_dir.mkdir(parents=True, exist_ok=True)
 
     preview_w = _get_int_env("CODE2VIDEO_PREVIEW_WIDTH", PREVIEW_RES_X, 320, MAX_RES_X)
     preview_h = _get_int_env("CODE2VIDEO_PREVIEW_HEIGHT", PREVIEW_RES_Y, 180, MAX_RES_Y)
-    preview_samples = _get_int_env("CODE2VIDEO_PREVIEW_SAMPLES", PREVIEW_SAMPLES, 8, 64)
     engine_pref = os.environ.get("CODE2VIDEO_RENDER_ENGINE", "BLENDER_EEVEE").strip().upper()
 
     if engine_pref == "CYCLES":
-        _configure_cycles_quality(scene, is_final=False)
+        _, render_meta = _configure_cycles_quality(scene, is_final=False)
     else:
-        _configure_eevee_quality(scene, is_final=False)
+        render_meta = _configure_eevee_quality(scene, is_final=False)
+        default_prev_samples = int(render_meta.get("default_samples", PREVIEW_SAMPLES))
+        preview_samples = _get_int_env("CODE2VIDEO_PREVIEW_SAMPLES", default_prev_samples, 8, 64)
         if hasattr(scene.eevee, "taa_render_samples"):
             scene.eevee.taa_render_samples = preview_samples
 
@@ -1389,6 +1616,10 @@ def _render_preview(
     scene.render.resolution_percentage = 100
     scene.render.image_settings.media_type = "IMAGE"
     scene.render.image_settings.file_format = "PNG"
+    if hasattr(scene.render.image_settings, "color_mode"):
+        scene.render.image_settings.color_mode = "RGB"
+    if hasattr(scene.render.image_settings, "compression"):
+        scene.render.image_settings.compression = 15
 
     stats: list[dict] = []
     all_non_blank = True
@@ -1406,25 +1637,150 @@ def _render_preview(
         if not frame_stat["non_blank"]:
             all_non_blank = False
 
-    return all_non_blank, stats
+    return all_non_blank, stats, render_meta
 
 
 def _get_final_max_samples() -> int:
     return _get_int_env("CODE2VIDEO_FINAL_MAX_SAMPLES", DEFAULT_FINAL_MAX_SAMPLES, 16, 128)
 
 
-def _render_final(scene: bpy.types.Scene, output_dir: Path) -> tuple[Path, int | None, str]:
+def _encode_frames_to_mp4(
+    *,
+    ffmpeg_bin: str,
+    frames_dir: Path,
+    frame_start: int,
+    fps: int,
+    target_w: int,
+    target_h: int,
+    scale_pct: int,
+    mp4_path: Path,
+    prefer_hw: bool,
+) -> str:
+    """Encode rendered PNG frame sequence to H.264 MP4 (preferring Apple VideoToolbox on macOS)."""
+    input_pattern = str(frames_dir / "frame_%04d.png")
+    vf_args: list[str] = []
+    if scale_pct < 100:
+        vf_args = ["-vf", f"scale={target_w}:{target_h}:flags=lanczos"]
+
+    bitrate = "12M" if (target_w * target_h) >= (1920 * 1080) else "8M"
+
+    if prefer_hw and _supports_videotoolbox(ffmpeg_bin):
+        hw_cmd = [
+            ffmpeg_bin,
+            "-y",
+            "-framerate",
+            str(fps),
+            "-start_number",
+            str(frame_start),
+            "-i",
+            input_pattern,
+            *vf_args,
+            "-c:v",
+            "h264_videotoolbox",
+            "-b:v",
+            bitrate,
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            str(mp4_path),
+        ]
+        proc = subprocess.run(hw_cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
+        if proc.returncode == 0 and mp4_path.is_file() and mp4_path.stat().st_size > 1024:
+            return "h264_videotoolbox"
+        print(f"[blender_runner] h264_videotoolbox failed (rc={proc.returncode}); falling back to libx264.")
+
+    sw_cmd = [
+        ffmpeg_bin,
+        "-y",
+        "-framerate",
+        str(fps),
+        "-start_number",
+        str(frame_start),
+        "-i",
+        input_pattern,
+        *vf_args,
+        "-c:v",
+        "libx264",
+        "-crf",
+        "17",
+        "-preset",
+        "fast",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        str(mp4_path),
+    ]
+    proc = subprocess.run(sw_cmd, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL)
+    if proc.returncode != 0 or not mp4_path.is_file() or mp4_path.stat().st_size <= 1024:
+        raise RuntimeError(
+            f"ffmpeg MP4 encoding failed (rc={proc.returncode}): {(proc.stderr or proc.stdout or '')[-400:]}"
+        )
+    return "libx264"
+
+
+def _render_final(scene: bpy.types.Scene, output_dir: Path) -> tuple[Path, int | None, str, dict]:
     engine_pref = os.environ.get("CODE2VIDEO_RENDER_ENGINE", "BLENDER_EEVEE").strip().upper()
     final_samples: int | None = None
     if engine_pref == "CYCLES":
-        final_samples = _configure_cycles_quality(scene, is_final=True)
+        final_samples, render_meta = _configure_cycles_quality(scene, is_final=True)
     else:
-        _configure_eevee_quality(scene, is_final=True)
+        render_meta = _configure_eevee_quality(scene, is_final=True)
         if hasattr(scene.eevee, "taa_render_samples"):
             max_samples = _get_final_max_samples()
-            final_samples = max(32, min(max(int(scene.eevee.taa_render_samples), 32), max_samples))
+            default_ee_samples = int(render_meta.get("default_samples", 32))
+            final_samples = max(16, min(default_ee_samples, max_samples))
             scene.eevee.taa_render_samples = final_samples
 
+    target_w = int(scene.render.resolution_x)
+    target_h = int(scene.render.resolution_y)
+    fps = int(scene.render.fps)
+    f_start = int(scene.frame_start)
+    scale_pct = int(render_meta.get("render_scale_pct", 100))
+    profile = str(render_meta.get("render_profile", DEFAULT_LOCAL_RENDER_PROFILE))
+    hw_encode_enabled = os.environ.get("CODE2VIDEO_HW_ENCODE", "1").strip().lower() not in (
+        "0",
+        "false",
+        "off",
+    )
+    ffmpeg_bin = _resolve_ffmpeg_bin()
+    mp4_path = output_dir / "final.mp4"
+
+    use_external_ffmpeg = bool(
+        ffmpeg_bin
+        and (scale_pct < 100 or (hw_encode_enabled and _supports_videotoolbox(ffmpeg_bin)))
+    )
+
+    if use_external_ffmpeg and ffmpeg_bin is not None:
+        scene.render.resolution_percentage = scale_pct
+        scene.render.image_settings.media_type = "IMAGE"
+        scene.render.image_settings.file_format = "PNG"
+        if hasattr(scene.render.image_settings, "color_mode"):
+            scene.render.image_settings.color_mode = "RGB"
+        if hasattr(scene.render.image_settings, "compression"):
+            scene.render.image_settings.compression = 0
+
+        with tempfile.TemporaryDirectory(prefix="c2v_frames_") as frames_tmp:
+            frames_dir = Path(frames_tmp)
+            scene.render.filepath = str(frames_dir / "frame_")
+            bpy.ops.render.render(animation=True)
+            encoder_used = _encode_frames_to_mp4(
+                ffmpeg_bin=ffmpeg_bin,
+                frames_dir=frames_dir,
+                frame_start=f_start,
+                fps=fps,
+                target_w=target_w,
+                target_h=target_h,
+                scale_pct=scale_pct,
+                mp4_path=mp4_path,
+                prefer_hw=hw_encode_enabled,
+            )
+        render_meta["hardware_video_encoder"] = encoder_used
+        crf = "VIDEOTOOLBOX" if encoder_used == "h264_videotoolbox" else "CRF17"
+        return mp4_path, final_samples, crf, render_meta
+
+    scene.render.resolution_percentage = 100
     scene.render.image_settings.media_type = "VIDEO"
     scene.render.ffmpeg.format = "MPEG4"
     scene.render.ffmpeg.codec = "H264"
@@ -1437,14 +1793,14 @@ def _render_final(scene: bpy.types.Scene, output_dir: Path) -> tuple[Path, int |
     crf = requested_crf if requested_crf in crf_items else DEFAULT_VIDEO_CRF
     scene.render.ffmpeg.constant_rate_factor = crf
     if hasattr(scene.render.ffmpeg, "ffmpeg_preset"):
-        scene.render.ffmpeg.ffmpeg_preset = "GOOD"
+        scene.render.ffmpeg.ffmpeg_preset = "REALTIME" if profile == "fast" else "GOOD"
     if hasattr(scene.render.ffmpeg, "gopsize"):
         scene.render.ffmpeg.gopsize = 12
 
-    mp4_path = output_dir / "final.mp4"
     scene.render.filepath = str(mp4_path)
     bpy.ops.render.render(animation=True)
-    return mp4_path, final_samples, crf
+    render_meta["hardware_video_encoder"] = "blender_ffmpeg"
+    return mp4_path, final_samples, crf, render_meta
 
 
 def main() -> int:
@@ -1484,18 +1840,31 @@ def main() -> int:
         telemetry["preview_frame_source"] = source
         telemetry["preview_frames_planned"] = frames
     elif args.mode == "preview":
-        non_blank, frame_stats = _render_preview(scene, output_dir, frames)
+        non_blank, frame_stats, render_meta = _render_preview(scene, output_dir, frames)
         telemetry["render_engine"] = scene.render.engine
         telemetry["eevee_raytracing"] = bool(getattr(scene.eevee, "use_raytracing", False))
+        for k in ("render_backend", "render_device", "render_profile", "render_scale_pct", "persistent_data"):
+            if k in render_meta:
+                telemetry[k] = render_meta[k]
         telemetry["preview_frames_non_blank"] = non_blank
         telemetry["preview_frame_stats"] = frame_stats
         telemetry["preview_frames_rendered"] = frames
         telemetry["preview_frame_source"] = source
         frame_stats_for_readiness = frame_stats
     else:
-        mp4_path, final_samples, video_crf = _render_final(scene, output_dir)
+        mp4_path, final_samples, video_crf, render_meta = _render_final(scene, output_dir)
         telemetry["render_engine"] = scene.render.engine
         telemetry["eevee_raytracing"] = bool(getattr(scene.eevee, "use_raytracing", False))
+        for k in (
+            "render_backend",
+            "render_device",
+            "render_profile",
+            "render_scale_pct",
+            "persistent_data",
+            "hardware_video_encoder",
+        ):
+            if k in render_meta:
+                telemetry[k] = render_meta[k]
         telemetry["video_path"] = str(mp4_path)
         telemetry["final_samples"] = final_samples
         telemetry["video_crf"] = video_crf

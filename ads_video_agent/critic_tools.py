@@ -14,6 +14,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -26,7 +27,7 @@ from google.adk.tools import ToolContext
 from google.genai import errors as genai_errors
 from google.genai import types
 
-from . import code_governance, job_store
+from . import code_governance, job_store, telemetry_otel
 from .schemas import CriticEvaluation, CriticReport
 
 load_dotenv(override=False)
@@ -851,6 +852,22 @@ def _call_openai_responses_critic(
         )
 
     data = resp.json()
+    try:
+        from opentelemetry import trace as _otel_trace
+
+        usage = data.get("usage") if isinstance(data, dict) else None
+        usage_attrs: dict[str, Any] = {
+            "code2video.critic.raw_image_bytes": raw_img_bytes_total,
+            "code2video.critic.sent_image_bytes": sent_img_bytes_total,
+        }
+        if isinstance(usage, dict):
+            if usage.get("input_tokens") is not None:
+                usage_attrs["gen_ai.usage.input_tokens"] = int(usage["input_tokens"])
+            if usage.get("output_tokens") is not None:
+                usage_attrs["gen_ai.usage.output_tokens"] = int(usage["output_tokens"])
+        telemetry_otel.set_span_attributes(_otel_trace.get_current_span(), usage_attrs)
+    except Exception:
+        pass
     raw_text = _extract_responses_api_text(data)
     evaluation = _extract_critic_json(raw_text)
     return evaluation, f"{cfg.provider}:{cfg.model}"
@@ -973,6 +990,22 @@ def _call_openai_chat_completions_critic(
         )
 
     data = resp.json()
+    try:
+        from opentelemetry import trace as _otel_trace
+
+        usage = data.get("usage") if isinstance(data, dict) else None
+        usage_attrs = {
+            "code2video.critic.raw_image_bytes": raw_img_bytes_total,
+            "code2video.critic.sent_image_bytes": sent_img_bytes_total,
+        }
+        if isinstance(usage, dict):
+            if usage.get("prompt_tokens") is not None:
+                usage_attrs["gen_ai.usage.input_tokens"] = int(usage["prompt_tokens"])
+            if usage.get("completion_tokens") is not None:
+                usage_attrs["gen_ai.usage.output_tokens"] = int(usage["completion_tokens"])
+        telemetry_otel.set_span_attributes(_otel_trace.get_current_span(), usage_attrs)
+    except Exception:
+        pass
     choices = data.get("choices") or []
     if not choices:
         raise RuntimeError(f"Critic endpoint returned zero choices: {str(data)[:300]}")
@@ -1115,39 +1148,87 @@ async def _evaluate_preview_with_critic_impl(
         base_url=base_url,
         api_mode=api_mode,
     )
-    try:
-        evaluation, model_used = await asyncio.to_thread(_call_vision_critic, items, resolved_cfg)
-    except Exception as exc:
-        return {
-            "status": "error",
-            "job_id": job_id,
-            "revision": rev_name,
-            "error_summary": f"Vision Critic evaluation failed: {exc}",
-        }
+    t_critic_start = time.monotonic()
+    with telemetry_otel.trace_span(
+        "gen_ai.chat.critic",
+        {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.system": resolved_cfg.provider,
+            "gen_ai.request.model": resolved_cfg.model,
+            "code2video.job_id": job_id,
+            "code2video.revision": rev_name,
+            "code2video.critic.api_mode": resolved_cfg.api_mode,
+            "code2video.critic.round": critic_round,
+            "code2video.critic.image_max_dim": resolved_cfg.image_max_dim,
+            "code2video.critic.reasoning_effort": resolved_cfg.reasoning_effort,
+            "code2video.critic.frame_count": len(evaluated_names),
+            "code2video.critic.reference_count": len(evaluated_refs),
+        },
+    ) as critic_span:
+        try:
+            evaluation, model_used = await asyncio.to_thread(_call_vision_critic, items, resolved_cfg)
+        except Exception as exc:
+            elapsed_ms = (time.monotonic() - t_critic_start) * 1000.0
+            critic_span.record_exception(exc)
+            telemetry_otel.set_span_attributes(critic_span, {"code2video.status": "error"})
+            telemetry_otel.record_critic_metrics(
+                elapsed_ms,
+                provider=resolved_cfg.provider,
+                api_mode=resolved_cfg.api_mode,
+                overall_score=None,
+                passed=None,
+            )
+            return {
+                "status": "error",
+                "job_id": job_id,
+                "revision": rev_name,
+                "error_summary": f"Vision Critic evaluation failed: {exc}",
+            }
 
-    scores = evaluation.scores
-    overall, min_score, passed = evaluate_pass_gate(
-        evaluation,
-        pass_threshold=pass_threshold,
-        min_criterion_floor=min_floor,
-        forbid_critical=forbid_critical,
-        forbid_major=forbid_major,
-    )
-    previous_scores = [
-        float(r["overall_score"])
-        for r in existing_reports
-        if r.get("overall_score") is not None
-    ]
-    early_stop = code_governance.evaluate_early_stop_policy(
-        evaluation_issues=evaluation.issues,
-        overall_score=overall,
-        passed=passed,
-        critic_round=critic_round,
-        max_rounds=max_rounds,
-        previous_scores=previous_scores,
-        downstream_readiness=downstream_readiness,
-    )
-    next_action = early_stop["next_action"]
+        scores = evaluation.scores
+        overall, min_score, passed = evaluate_pass_gate(
+            evaluation,
+            pass_threshold=pass_threshold,
+            min_criterion_floor=min_floor,
+            forbid_critical=forbid_critical,
+            forbid_major=forbid_major,
+        )
+        previous_scores = [
+            float(r["overall_score"])
+            for r in existing_reports
+            if r.get("overall_score") is not None
+        ]
+        early_stop = code_governance.evaluate_early_stop_policy(
+            evaluation_issues=evaluation.issues,
+            overall_score=overall,
+            passed=passed,
+            critic_round=critic_round,
+            max_rounds=max_rounds,
+            previous_scores=previous_scores,
+            downstream_readiness=downstream_readiness,
+        )
+        next_action = early_stop["next_action"]
+        elapsed_ms = (time.monotonic() - t_critic_start) * 1000.0
+        telemetry_otel.set_span_attributes(
+            critic_span,
+            {
+                "gen_ai.response.model": model_used,
+                "code2video.critic.overall_score": overall,
+                "code2video.critic.passed": passed,
+                "code2video.critic.next_action": next_action,
+                "code2video.critic.structural_issues": int(early_stop["structural_issue_count"]),
+                "code2video.critic.visual_prior_issues": int(early_stop["visual_prior_issue_count"]),
+                "code2video.critic.early_stop_triggered": bool(early_stop["early_stop_triggered"]),
+                "code2video.status": "success",
+            },
+        )
+        telemetry_otel.record_critic_metrics(
+            elapsed_ms,
+            provider=resolved_cfg.provider,
+            api_mode=resolved_cfg.api_mode,
+            overall_score=overall,
+            passed=passed,
+        )
 
     report = CriticReport(
         job_id=job_id,

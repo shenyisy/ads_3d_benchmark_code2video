@@ -10,6 +10,8 @@ Verified against `google-colab-cli==0.8.1` (`uv tool install google-colab-cli`):
 
 from __future__ import annotations
 
+import base64
+import json
 import os
 import re
 import shutil
@@ -22,7 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import blender_tools
+from . import blender_tools, telemetry_otel
 
 DEFAULT_LOCAL_COLAB_BIN = "/Users/hike/.local/bin/colab"
 DEFAULT_CYCLES_ENTRY = Path(__file__).resolve().parent.parent / "scripts" / "cycles_render_entry.py"
@@ -484,84 +486,95 @@ def render_revision_on_colab_t4(
     local_mp4 = rev_dir / "final_cycles_1080p.mp4"
 
     session_created = False
-    try:
-        _emit(f"Provisioning Google Colab Free Tier GPU ({gpu}) session '{session_name}'...")
-        _run_colab_cmd(
-            [colab_bin, "new", "--session", session_name, "--gpu", gpu],
-            timeout=180,
-        )
-        session_created = True
+    with telemetry_otel.trace_span(
+        "code2video.colab.render",
+        {
+            "code2video.colab.gpu": gpu,
+            "code2video.colab.samples": str(samples),
+            "code2video.colab.width": int(width),
+            "code2video.colab.height": int(height),
+            "code2video.colab.fps": int(fps),
+            "code2video.colab.session_name": session_name,
+        },
+    ):
+        try:
+            _emit(f"Provisioning Google Colab Free Tier GPU ({gpu}) session '{session_name}'...")
+            _run_colab_cmd(
+                [colab_bin, "new", "--session", session_name, "--gpu", gpu],
+                timeout=180,
+            )
+            session_created = True
 
-        _emit("Uploading final.blend and cycles_render_entry.py to Colab runtime...")
-        _run_colab_cmd(
-            [colab_bin, "upload", "--session", session_name, str(blend_path), "/content/final.blend"],
-            timeout=180,
-        )
-        _run_colab_cmd(
-            [
-                colab_bin,
-                "upload",
-                "--session",
-                session_name,
-                str(DEFAULT_CYCLES_ENTRY),
-                "/content/cycles_render_entry.py",
-            ],
-            timeout=60,
-        )
-
-        driver_src = build_remote_cycles_driver_script(
-            width=width,
-            height=height,
-            fps=fps,
-            frame_start=frame_start,
-            frame_end=frame_end,
-            samples=samples,
-            upgrade_glass=upgrade_glass,
-            out_mp4_remote=remote_mp4,
-        )
-        _emit(
-            f"Running Blender 5.3 Cycles GPU render on Colab {gpu} "
-            f"({width}x{height} @ {fps}fps, frames {frame_start}..{frame_end})..."
-        )
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            driver_path = Path(tmp_dir) / "colab_cycles_driver.py"
-            driver_path.write_text(driver_src, encoding="utf-8")
-            exec_proc = _run_colab_cmd(
+            _emit("Uploading final.blend and cycles_render_entry.py to Colab runtime...")
+            _run_colab_cmd(
+                [colab_bin, "upload", "--session", session_name, str(blend_path), "/content/final.blend"],
+                timeout=180,
+            )
+            _run_colab_cmd(
                 [
                     colab_bin,
-                    "exec",
+                    "upload",
                     "--session",
                     session_name,
-                    "--file",
-                    str(driver_path),
-                    "--timeout",
-                    "0",
+                    str(DEFAULT_CYCLES_ENTRY),
+                    "/content/cycles_render_entry.py",
                 ],
-                timeout=3600,
-            )
-            (rev_dir / "colab_cycles.log").write_text(
-                f"=== STDOUT ===\n{exec_proc.stdout}\n=== STDERR ===\n{exec_proc.stderr}\n",
-                encoding="utf-8",
+                timeout=60,
             )
 
-        _emit("Downloading rendered Colab Cycles MP4 back into job revision...")
-        _run_colab_cmd(
-            [colab_bin, "download", "--session", session_name, remote_mp4, str(local_mp4)],
-            timeout=300,
-        )
-    finally:
-        if session_created:
-            _emit(f"Stopping Colab session '{session_name}' to release Free Tier GPU quota...")
-            try:
-                subprocess.run(
-                    [colab_bin, "stop", "--session", session_name],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    stdin=subprocess.DEVNULL,
+            driver_src = build_remote_cycles_driver_script(
+                width=width,
+                height=height,
+                fps=fps,
+                frame_start=frame_start,
+                frame_end=frame_end,
+                samples=samples,
+                upgrade_glass=upgrade_glass,
+                out_mp4_remote=remote_mp4,
+            )
+            _emit(
+                f"Running Blender 5.3 Cycles GPU render on Colab {gpu} "
+                f"({width}x{height} @ {fps}fps, frames {frame_start}..{frame_end})..."
+            )
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                driver_path = Path(tmp_dir) / "colab_cycles_driver.py"
+                driver_path.write_text(driver_src, encoding="utf-8")
+                exec_proc = _run_colab_cmd(
+                    [
+                        colab_bin,
+                        "exec",
+                        "--session",
+                        session_name,
+                        "--file",
+                        str(driver_path),
+                        "--timeout",
+                        "0",
+                    ],
+                    timeout=3600,
                 )
-            except (subprocess.SubprocessError, OSError):
-                pass
+                (rev_dir / "colab_cycles.log").write_text(
+                    f"=== STDOUT ===\n{exec_proc.stdout}\n=== STDERR ===\n{exec_proc.stderr}\n",
+                    encoding="utf-8",
+                )
+
+            _emit("Downloading rendered Colab Cycles MP4 back into job revision...")
+            _run_colab_cmd(
+                [colab_bin, "download", "--session", session_name, remote_mp4, str(local_mp4)],
+                timeout=300,
+            )
+        finally:
+            if session_created:
+                _emit(f"Stopping Colab session '{session_name}' to release Free Tier GPU quota...")
+                try:
+                    subprocess.run(
+                        [colab_bin, "stop", "--session", session_name],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        stdin=subprocess.DEVNULL,
+                    )
+                except (subprocess.SubprocessError, OSError):
+                    pass
 
     if not local_mp4.is_file() or local_mp4.stat().st_size < blender_tools.MIN_MP4_BYTES:
         raise RuntimeError("Colab render finished but downloaded final_cycles_1080p.mp4 is missing or empty.")
@@ -578,3 +591,333 @@ def render_revision_on_colab_t4(
         "video_metadata": video_meta,
         "session_name": session_name,
     }
+
+
+def build_remote_vbench_driver_script(
+    *,
+    video_filename: str,
+    dimensions: list[str],
+    ref_filename: str | None = None,
+    out_json_remote: str = "/content/vbench_out/vbench_raw_scores.json",
+) -> str:
+    """Build self-contained Python script executed on Google Colab Free Tier T4 GPU for VBench."""
+    std_dims = [d for d in dimensions if d != "i2v_subject"]
+    want_i2v = "i2v_subject" in dimensions and bool(ref_filename)
+    return f"""import json, os, subprocess, sys
+from pathlib import Path
+
+os.makedirs("/content/vbench_out", exist_ok=True)
+import torch
+if not torch.cuda.is_available():
+    raise RuntimeError("Colab runtime has no CUDA GPU. Provision with --gpu T4.")
+gpu_name = torch.cuda.get_device_name(0)
+print(f"[colab_vbench] Using CUDA GPU: {{gpu_name}}", flush=True)
+
+try:
+    import vbench  # noqa: F401
+except ImportError:
+    print("[colab_vbench] Installing official vbench on Colab T4 Linux CUDA...", flush=True)
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "vbench"], check=True)
+
+std_dims = {json.dumps(std_dims)}
+want_i2v = {repr(want_i2v)}
+scores = {{}}
+
+if std_dims:
+    from vbench import VBench
+    print(f"[colab_vbench] Evaluating standard VBench dimensions: {{std_dims}}", flush=True)
+    vb = VBench("cuda", None, "/content/vbench_out")
+    vb.evaluate(
+        videos_path="/content/vbench_in",
+        name="eval_std",
+        dimension_list=std_dims,
+        mode="custom_input",
+    )
+    res_file = Path("/content/vbench_out/eval_std_eval_results.json")
+    if res_file.is_file():
+        raw = json.loads(res_file.read_text(encoding="utf-8"))
+        for dim, val in raw.items():
+            score = float(val[0]) if isinstance(val, list) and val else float(val)
+            scores[dim] = {{
+                "score": max(0.0, min(1.0, score)),
+                "note": f"Official VBench on Colab CUDA ({{gpu_name}})",
+            }}
+
+if want_i2v and Path("/content/vbench_refs").is_dir():
+    try:
+        from vbench2_beta_i2v import VBenchI2V
+        print("[colab_vbench] Evaluating VBench++ i2v_subject against reference image...", flush=True)
+        vbi = VBenchI2V("cuda", None, "/content/vbench_out")
+        vbi.evaluate(
+            videos_path="/content/vbench_in",
+            name="eval_i2v",
+            dimension_list=["i2v_subject"],
+            mode="custom_input",
+            custom_image_folder="/content/vbench_refs",
+        )
+        res_i2v = Path("/content/vbench_out/eval_i2v_eval_results.json")
+        if res_i2v.is_file():
+            raw_i2v = json.loads(res_i2v.read_text(encoding="utf-8"))
+            val = raw_i2v.get("i2v_subject")
+            if val is not None:
+                score = float(val[0]) if isinstance(val, list) and val else float(val)
+                scores["i2v_subject"] = {{
+                    "score": max(0.0, min(1.0, score)),
+                    "note": f"Official VBench++ I2V on Colab CUDA ({{gpu_name}})",
+                }}
+    except Exception as exc:
+        scores["i2v_subject"] = {{
+            "score": None,
+            "skipped": True,
+            "note": f"VBenchI2V unavailable on Colab wheel: {{exc}}",
+        }}
+
+out_path = Path({repr(out_json_remote)})
+out_path.parent.mkdir(parents=True, exist_ok=True)
+out_path.write_text(
+    json.dumps({{"device": "cuda:T4", "gpu_name": gpu_name, "video": {repr(video_filename)}, "scores": scores}}, indent=2),
+    encoding="utf-8",
+)
+print(f"[colab_vbench] Saved {{len(scores)}} dimension scores to {{out_path}}", flush=True)
+"""
+
+
+def run_colab_cli_vbench_eval(
+    *,
+    video_path: Path,
+    reference_image_paths: list[Path],
+    dimensions: list[str],
+    rev_dir: Path | None = None,
+    gpu: str = "T4",
+    progress_cb: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Automatically push an MP4 (+ reference image) to Google Colab Free Tier T4 GPU for official VBench."""
+    def _emit(msg: str) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(msg)
+            except Exception:
+                pass
+
+    status = check_colab_cli_status()
+    if not status["installed"] or not status["colab_bin"]:
+        raise RuntimeError(status["message"])
+    if not status["authenticated"]:
+        raise RuntimeError(
+            "Google Colab CLI is not signed in yet. Click 'Sign In to Google Colab' in Studio UI "
+            f"(or run `{status['auth_command']}` once in your terminal) to enable Free Tier T4 GPU VBench."
+        )
+
+    colab_bin = status["colab_bin"]
+    vpath = Path(video_path).expanduser().resolve()
+    if not vpath.is_file():
+        raise FileNotFoundError(f"Video file not found: {vpath}")
+
+    valid_refs = [Path(p).expanduser().resolve() for p in reference_image_paths if Path(p).is_file()]
+    first_ref = valid_refs[0] if ("i2v_subject" in dimensions and valid_refs) else None
+
+    session_name = f"c2v_vb_{uuid.uuid4().hex[:8]}"
+    remote_json = "/content/vbench_out/vbench_raw_scores.json"
+    session_created = False
+
+    with telemetry_otel.trace_span(
+        "code2video.colab.vbench",
+        {
+            "code2video.colab.gpu": gpu,
+            "code2video.colab.session_name": session_name,
+            "code2video.vbench.video_file": vpath.name,
+            "code2video.vbench.dimension_count": len(dimensions),
+        },
+    ):
+        with tempfile.TemporaryDirectory(prefix="c2v_colab_vb_") as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            local_json = tmp_path / "vbench_raw_scores.json"
+            try:
+                _emit(f"Provisioning Google Colab Free Tier GPU ({gpu}) session '{session_name}' for VBench...")
+                _run_colab_cmd([colab_bin, "new", "--session", session_name, "--gpu", gpu], timeout=180)
+                session_created = True
+
+                _emit(f"Uploading {vpath.name} to Colab T4 runtime...")
+                _run_colab_cmd(
+                    [colab_bin, "upload", "--session", session_name, str(vpath), f"/content/vbench_in/{vpath.name}"],
+                    timeout=180,
+                )
+                ref_remote_name: str | None = None
+                if first_ref is not None:
+                    ref_remote_name = f"{vpath.stem}{first_ref.suffix}"
+                    _emit(f"Uploading reference image {first_ref.name} for VBench++ i2v_subject...")
+                    _run_colab_cmd(
+                        [
+                            colab_bin,
+                            "upload",
+                            "--session",
+                            session_name,
+                            str(first_ref),
+                            f"/content/vbench_refs/{ref_remote_name}",
+                        ],
+                        timeout=60,
+                    )
+
+                driver_src = build_remote_vbench_driver_script(
+                    video_filename=vpath.name,
+                    dimensions=dimensions,
+                    ref_filename=ref_remote_name,
+                    out_json_remote=remote_json,
+                )
+                driver_path = tmp_path / "colab_vbench_driver.py"
+                driver_path.write_text(driver_src, encoding="utf-8")
+
+                _emit(f"Running official VBench CUDA evaluation on Colab {gpu} ({len(dimensions)} dimensions)...")
+                exec_proc = _run_colab_cmd(
+                    [
+                        colab_bin,
+                        "exec",
+                        "--session",
+                        session_name,
+                        "--file",
+                        str(driver_path),
+                        "--timeout",
+                        "0",
+                    ],
+                    timeout=1200,
+                )
+                if rev_dir is not None and rev_dir.is_dir():
+                    (rev_dir / "colab_vbench.log").write_text(
+                        f"=== STDOUT ===\n{exec_proc.stdout}\n=== STDERR ===\n{exec_proc.stderr}\n",
+                        encoding="utf-8",
+                    )
+
+                _emit("Downloading VBench evaluation scores from Colab T4...")
+                _run_colab_cmd(
+                    [colab_bin, "download", "--session", session_name, remote_json, str(local_json)],
+                    timeout=120,
+                )
+            finally:
+                if session_created:
+                    _emit(f"Stopping Colab session '{session_name}' to release Free Tier GPU quota...")
+                    try:
+                        subprocess.run(
+                            [colab_bin, "stop", "--session", session_name],
+                            capture_output=True,
+                            text=True,
+                            timeout=60,
+                            stdin=subprocess.DEVNULL,
+                        )
+                    except (subprocess.SubprocessError, OSError):
+                        pass
+
+            if not local_json.is_file() or local_json.stat().st_size == 0:
+                raise RuntimeError("Colab VBench finished but vbench_raw_scores.json was missing or empty.")
+
+            payload = json.loads(local_json.read_text(encoding="utf-8"))
+            return {
+                "scores": payload.get("scores") or {},
+                "device": payload.get("device") or f"cuda:{gpu}",
+                "gpu_name": payload.get("gpu_name") or gpu,
+                "session_name": session_name,
+            }
+
+
+def build_colab_vbench_notebook_bytes(
+    *,
+    job_id: str,
+    rev: str,
+    video_path: Path,
+    dimensions: list[str],
+    reference_image_path: Path | None = None,
+) -> bytes:
+    """Build a downloadable Colab Free Tier T4 GPU `.ipynb` notebook for Official VBench evaluation."""
+    vpath = Path(video_path).expanduser().resolve()
+    embed_video = vpath.is_file() and vpath.stat().st_size <= 20 * 1024 * 1024
+    ref_filename = (
+        f"{vpath.stem}{reference_image_path.suffix}"
+        if reference_image_path and reference_image_path.is_file()
+        else None
+    )
+
+    if embed_video:
+        vid_b64 = base64.b64encode(vpath.read_bytes()).decode("ascii")
+        unpack_lines = [
+            "import base64, os\n",
+            "from pathlib import Path\n",
+            "os.makedirs('/content/vbench_in', exist_ok=True)\n",
+            f"Path('/content/vbench_in/{vpath.name}').write_bytes(base64.b64decode({vid_b64!r}))\n",
+            f"print('Unpacked {vpath.name} ({vpath.stat().st_size:,} bytes)')\n",
+        ]
+    else:
+        unpack_lines = [
+            "import os\n",
+            "from google.colab import files\n",
+            "os.makedirs('/content/vbench_in', exist_ok=True)\n",
+            "uploaded = files.upload()\n",
+            "for fn, data in uploaded.items():\n",
+            "    open(f'/content/vbench_in/{fn}', 'wb').write(data)\n",
+        ]
+
+    if ref_filename and reference_image_path and reference_image_path.is_file() and reference_image_path.stat().st_size <= 8 * 1024 * 1024:
+        ref_b64 = base64.b64encode(reference_image_path.read_bytes()).decode("ascii")
+        unpack_lines.extend(
+            [
+                "os.makedirs('/content/vbench_refs', exist_ok=True)\n",
+                f"Path('/content/vbench_refs/{ref_filename}').write_bytes(base64.b64decode({ref_b64!r}))\n",
+                f"print('Unpacked reference {ref_filename}')\n",
+            ]
+        )
+
+    driver_src = build_remote_vbench_driver_script(
+        video_filename=vpath.name,
+        dimensions=dimensions,
+        ref_filename=ref_filename,
+    )
+
+    nb = {
+        "nbformat": 4,
+        "nbformat_minor": 5,
+        "metadata": {
+            "kernelspec": {"display_name": "Python 3", "language": "python", "name": "python3"},
+            "accelerator": "GPU",
+            "colab": {"gpuType": "T4", "provenance": []},
+        },
+        "cells": [
+            {
+                "cell_type": "markdown",
+                "metadata": {},
+                "source": [
+                    f"# Code2Video · Official VBench / VBench++ Evaluation (Colab Free Tier T4 GPU)\n",
+                    f"- **Job / Revision**: `{job_id}` / `{rev}`\n",
+                    f"- **Video**: `{vpath.name}`\n",
+                    f"- **Dimensions**: `{', '.join(dimensions)}`\n",
+                    "- Select **Runtime → Change runtime type → T4 GPU**, then click **Runtime → Run all**.\n",
+                ],
+            },
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": None,
+                "outputs": [],
+                "source": unpack_lines,
+            },
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": None,
+                "outputs": [],
+                "source": [line + "\n" for line in driver_src.splitlines()],
+            },
+            {
+                "cell_type": "code",
+                "metadata": {},
+                "execution_count": None,
+                "outputs": [],
+                "source": [
+                    "import json\n",
+                    "from pathlib import Path\n",
+                    "from google.colab import files\n",
+                    "p = Path('/content/vbench_out/vbench_raw_scores.json')\n",
+                    "print(json.dumps(json.loads(p.read_text()), indent=2))\n",
+                    "files.download(str(p))\n",
+                ],
+            },
+        ],
+    }
+    return (json.dumps(nb, indent=2, ensure_ascii=False) + "\n").encode("utf-8")

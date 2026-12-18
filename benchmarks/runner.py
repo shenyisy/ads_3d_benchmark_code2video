@@ -18,6 +18,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
+from ads_video_agent import telemetry_otel
 from ads_video_agent.agent import create_agent
 
 from .evaluator import evaluate_case_artifacts, summarize_benchmark_run
@@ -143,6 +144,7 @@ async def _run_single_case_live(
     if critic_api_mode:
         os.environ["CRITIC_API_MODE"] = critic_api_mode
 
+    telemetry_otel.init_otel_telemetry()
     agent = create_agent(model_name=generator_model)
     session_service = InMemorySessionService()
     artifact_service = InMemoryArtifactService()
@@ -160,49 +162,65 @@ async def _run_single_case_live(
     events: list[Any] = []
     job_id: str | None = None
 
-    try:
-        turn1_msg = types.Content(
-            role="user",
-            parts=[types.Part.from_text(text=_build_case_instruction_prompt(case_dir, case, mode))],
-        )
-        async for ev in runner.run_async(
-            user_id=user_id,
-            session_id=session_id,
-            new_message=turn1_msg,
-        ):
-            events.append(ev)
-        job_id = _extract_job_id_from_events(events)
-
-        if case.track == "incremental_edit" and case.edit_prompt and job_id:
-            turn2_msg = types.Content(
+    with telemetry_otel.trace_span(
+        "code2video.benchmark.case",
+        {
+            "code2video.case_id": case.case_id,
+            "code2video.track": case.track,
+            "code2video.render.mode": mode,
+            "gen_ai.request.model": generator_model,
+        },
+    ) as bench_span:
+        try:
+            turn1_msg = types.Content(
                 role="user",
-                parts=[
-                    types.Part.from_text(
-                        text=(
-                            f"Target job_id={job_id}. Follow-up revision request:\n"
-                            f"{case.edit_prompt}"
-                        )
-                    )
-                ],
+                parts=[types.Part.from_text(text=_build_case_instruction_prompt(case_dir, case, mode))],
             )
             async for ev in runner.run_async(
                 user_id=user_id,
                 session_id=session_id,
-                new_message=turn2_msg,
+                new_message=turn1_msg,
             ):
                 events.append(ev)
-            job_id = _extract_job_id_from_events(events) or job_id
+            job_id = _extract_job_id_from_events(events)
 
-        elapsed = time.monotonic() - start
-        return evaluate_case_artifacts(case, job_id, elapsed_seconds=elapsed)
-    except Exception as exc:
-        elapsed = time.monotonic() - start
-        return evaluate_case_artifacts(
-            case,
-            job_id,
-            elapsed_seconds=elapsed,
-            error=f"{type(exc).__name__}: {exc}",
-        )
+            if case.track == "incremental_edit" and case.edit_prompt and job_id:
+                turn2_msg = types.Content(
+                    role="user",
+                    parts=[
+                        types.Part.from_text(
+                            text=(
+                                f"Target job_id={job_id}. Follow-up revision request:\n"
+                                f"{case.edit_prompt}"
+                            )
+                        )
+                    ],
+                )
+                async for ev in runner.run_async(
+                    user_id=user_id,
+                    session_id=session_id,
+                    new_message=turn2_msg,
+                ):
+                    events.append(ev)
+                job_id = _extract_job_id_from_events(events) or job_id
+
+            elapsed = time.monotonic() - start
+            telemetry_otel.set_span_attributes(bench_span, {"code2video.job_id": job_id, "code2video.status": "success"})
+            telemetry_otel.record_agent_run(status="success", mode=mode)
+            return evaluate_case_artifacts(case, job_id, elapsed_seconds=elapsed)
+        except Exception as exc:
+            elapsed = time.monotonic() - start
+            bench_span.record_exception(exc)
+            telemetry_otel.set_span_attributes(bench_span, {"code2video.job_id": job_id, "code2video.status": "error"})
+            telemetry_otel.record_agent_run(status="error", mode=mode)
+            return evaluate_case_artifacts(
+                case,
+                job_id,
+                elapsed_seconds=elapsed,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+        finally:
+            telemetry_otel.force_flush()
 
 
 def _parse_args() -> argparse.Namespace:

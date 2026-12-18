@@ -15,6 +15,7 @@ import ipaddress
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -25,6 +26,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
+from . import telemetry_otel
 from .commercial_spec import CommercialAdSpec, parse_brand_spec_document
 
 load_dotenv(override=False)
@@ -424,18 +426,61 @@ def extract_commercial_spec(
         base_url=base_url,
         api_key=api_key,
     )
-    if cfg.provider == "heuristic":
-        return _extract_heuristic(prompt), "heuristic:deterministic_rules"
+    t0 = time.monotonic()
+    with telemetry_otel.trace_span(
+        "code2video.spec.extract",
+        {
+            "gen_ai.operation.name": "chat",
+            "gen_ai.system": cfg.provider,
+            "gen_ai.request.model": cfg.model,
+            "code2video.extractor.provider": cfg.provider,
+        },
+    ) as span:
+        if cfg.provider == "heuristic":
+            res = _extract_heuristic(prompt)
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            telemetry_otel.set_span_attributes(
+                span,
+                {
+                    "code2video.extractor.fallback_used": False,
+                    "code2video.extractor.extracted_field_count": len(res.extracted_fields),
+                },
+            )
+            telemetry_otel.record_spec_extractor_duration(elapsed_ms, provider=cfg.provider, fallback=False)
+            return res, "heuristic:deterministic_rules"
 
-    try:
-        if cfg.provider == "gemini":
-            res = _call_gemini_extractor(prompt, cfg)
-            return res, f"gemini:{cfg.model}"
-        res = _call_openai_compatible_extractor(prompt, cfg)
-        return res, f"{cfg.provider}:{cfg.model}"
-    except Exception as exc:
-        logger.warning("Small-model extractor (%s:%s) failed (%s); falling back to heuristic.", cfg.provider, cfg.model, exc)
-        return (
-            _extract_heuristic(prompt, fallback_reason=f"{cfg.provider}:{cfg.model} unavailable: {type(exc).__name__}"),
-            "deterministic_fallback",
-        )
+        try:
+            if cfg.provider == "gemini":
+                res = _call_gemini_extractor(prompt, cfg)
+                used = f"gemini:{cfg.model}"
+            else:
+                res = _call_openai_compatible_extractor(prompt, cfg)
+                used = f"{cfg.provider}:{cfg.model}"
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            telemetry_otel.set_span_attributes(
+                span,
+                {
+                    "gen_ai.response.model": used,
+                    "code2video.extractor.fallback_used": False,
+                    "code2video.extractor.extracted_field_count": len(res.extracted_fields),
+                },
+            )
+            telemetry_otel.record_spec_extractor_duration(elapsed_ms, provider=cfg.provider, fallback=False)
+            return res, used
+        except Exception as exc:
+            logger.warning("Small-model extractor (%s:%s) failed (%s); falling back to heuristic.", cfg.provider, cfg.model, exc)
+            span.add_event("code2video.extractor.fallback", {"error_type": type(exc).__name__})
+            res = _extract_heuristic(
+                prompt,
+                fallback_reason=f"{cfg.provider}:{cfg.model} unavailable: {type(exc).__name__}",
+            )
+            elapsed_ms = (time.monotonic() - t0) * 1000.0
+            telemetry_otel.set_span_attributes(
+                span,
+                {
+                    "code2video.extractor.fallback_used": True,
+                    "code2video.extractor.extracted_field_count": len(res.extracted_fields),
+                },
+            )
+            telemetry_otel.record_spec_extractor_duration(elapsed_ms, provider=cfg.provider, fallback=True)
+            return res, "deterministic_fallback"

@@ -710,3 +710,88 @@ table.data-table tr:hover td { background: var(--surface-2); }
   .studio-grid { grid-template-columns: 1fr; }
   .two-col, .three-col, .four-col, .form-row { grid-template-columns: 1fr; }
 }
+
+/* OpenTelemetry Trace Waterfall Inspector */
+.otel-metrics-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+  padding: 0 20px 12px;
+}
+.waterfall-container {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+}
+.waterfall-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 38%) 1fr;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+.waterfall-row:hover { background: var(--surface-2); }
+.waterfall-row.selected {
+  background: var(--surface-2);
+  border-color: var(--accent);
+}
+.waterfall-label {
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.waterfall-track {
+  position: relative;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 4px;
+  overflow: hidden;
+}
+.waterfall-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 3px;
+  min-width: 3px;
+}
+.wf-llm { background: #60a5fa; }
+.wf-blender { background: #e2a93b; }
+.wf-critic { background: #c084fc; }
+.wf-colab { background: #22d3ee; }
+.wf-http { background: #64748b; }
+.wf-err { background: #ef4444; }
+.span-attr-table td { word-break: break-word; font-size: 12px; }
+
+/* Interactive VBench / VBench++ Video Evaluation Card */
+.vbench-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 8px;
+}
+.vbench-dim-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.vbench-dim-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.vbench-dim-pill input { accent-color: var(--accent); cursor: pointer; }
+.delta-pos { color: var(--green); font-weight: 600; }
+.delta-neg { color: var(--red); font-weight: 600; }

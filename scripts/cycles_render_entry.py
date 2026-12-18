@@ -67,9 +67,16 @@ def _configure_cycles_gpu(
     backend_used = "CPU"
     enabled_devices: list[str] = []
 
-    for backend in ("OPTIX", "CUDA"):
+    if hasattr(scene.render, "use_persistent_data"):
+        scene.render.use_persistent_data = True
+    if hasattr(scene.render, "use_lock_interface"):
+        scene.render.use_lock_interface = True
+
+    for backend in ("OPTIX", "CUDA", "METAL"):
         try:
             prefs.compute_device_type = backend
+            if backend == "METAL" and hasattr(prefs, "metalrt"):
+                prefs.metalrt = "ON"
             prefs.refresh_devices()
         except Exception as exc:
             print(f"[cycles_entry] Backend {backend} probe failed: {exc}")
@@ -104,6 +111,8 @@ def _configure_cycles_gpu(
         cycles.denoising_input_passes = "RGB_ALBEDO_NORMAL"
     if hasattr(cycles, "denoising_use_gpu"):
         cycles.denoising_use_gpu = True
+    if hasattr(cycles, "denoising_prefilter"):
+        cycles.denoising_prefilter = "FAST"
     if hasattr(cycles, "denoiser"):
         denoiser_items = {
             e.identifier for e in cycles.bl_rna.properties["denoiser"].enum_items

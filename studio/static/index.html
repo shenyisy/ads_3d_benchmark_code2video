@@ -23,6 +23,7 @@
         <button class="nav-tab" data-tab="create">+ New Job</button>
         <button class="nav-tab" data-tab="benchmarks">Benchmark Suite <span id="badge-case-count" class="pill-count">0</span></button>
         <button class="nav-tab" data-tab="leaderboard">Leaderboard <span id="badge-run-count" class="pill-count">0</span></button>
+        <button class="nav-tab" data-tab="traces">Traces &amp; OTel <span id="badge-trace-count" class="pill-count">0</span></button>
       </nav>
 
       <div class="status-strip">
@@ -487,6 +488,31 @@
       </div>
       <div id="leaderboard-content" class="leaderboard-content">
         <div class="empty-state">Loading benchmark runs…</div>
+      </div>
+    </main>
+
+    <!-- TAB 5: OPENTELEMETRY TRACES & OBSERVABILITY -->
+    <main id="tab-traces" class="tab-panel">
+      <div class="section-bar">
+        <div class="flex-row" style="flex-wrap:wrap">
+          <span id="otel-status-badge" class="badge pass">OTel Ready</span>
+          <span id="otel-service-meta" class="muted" style="font-size:12.5px">Loading OTel configuration…</span>
+        </div>
+        <div class="flex-row">
+          <input id="trace-job-filter" type="search" placeholder="Filter by job_id…" style="width:200px" />
+          <button id="btn-refresh-traces" class="btn">↻ Refresh Traces</button>
+        </div>
+      </div>
+      <div id="otel-metrics-strip" class="otel-metrics-strip"></div>
+      <div class="studio-grid" style="min-height:calc(100vh - 210px)">
+        <aside class="sidebar">
+          <div id="trace-list" class="job-list">
+            <div class="empty-state">Loading OTel traces…</div>
+          </div>
+        </aside>
+        <section class="workspace" id="trace-detail">
+          <div class="empty-state large">Select an OpenTelemetry trace on the left to inspect its parent-child waterfall, GenAI tokens, Blender Metal metrics, Vision Critic scores, and export standard OTLP JSON.</div>
+        </section>
       </div>
     </main>
   </div>

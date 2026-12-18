@@ -35,6 +35,8 @@ from ads_video_agent import (
     job_store,
     metrics_config,
     spec_extractor,
+    telemetry_otel,
+    video_benchmark,
 )
 from benchmarks.evaluator import summarize_benchmark_run
 from benchmarks.runner import _extract_job_id_from_events, _run_single_case_live, load_benchmark_cases
@@ -67,6 +69,7 @@ class ReviseJobRequest(BaseModel):
 
 class RenderVideoRequest(BaseModel):
     render_engine: str = Field(default="BLENDER_EEVEE", pattern="^(BLENDER_EEVEE|CYCLES)$")
+    render_profile: str = Field(default="balanced", pattern="^(fast|balanced|quality)$")
     samples: int | None = Field(default=None, ge=16, le=128)
     require_critic: bool = True
 
@@ -87,6 +90,15 @@ class RunCriticRequest(BaseModel):
     base_url: str | None = None
     api_mode: str | None = None
     focus_notes: str = ""
+
+
+class VideoBenchmarkRequest(BaseModel):
+    video_filename: str | None = None
+    backend: str = Field(
+        default="auto",
+        pattern="^(auto|vbench_official|vbench_local_m1|vbench_colab_t4|builtin_vbench_lite)$",
+    )
+    dimensions: list[str] | None = None
 
 
 class ColabAuthSubmitRequest(BaseModel):
@@ -305,6 +317,7 @@ def create_app(
     resolved_jobs = (jobs_root or job_store.DEFAULT_JOBS_DIR).resolve()
     resolved_cases = (cases_dir or DEFAULT_CASES_DIR).resolve()
     resolved_results = (results_dir or DEFAULT_RESULTS_DIR).resolve()
+    telemetry_otel.init_otel_telemetry(jobs_root=resolved_jobs)
 
     app = FastAPI(
         title="Commercial 3D Code2Video Studio",
@@ -316,9 +329,50 @@ def create_app(
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.middleware("http")
-    async def _no_cache_static(request, call_next):
-        response = await call_next(request)
-        if request.url.path == "/" or request.url.path.startswith("/static/"):
+    async def _otel_and_cache_middleware(request, call_next):
+        path = request.url.path
+        skip_poll = os.getenv("OTEL_TRACE_POLLING", "0").strip().lower() not in ("1", "true", "yes")
+        should_trace = path.startswith("/api/") and not (
+            skip_poll
+            and (
+                path == "/api/health"
+                or path == "/api/tasks"
+                or path.startswith("/api/tasks/")
+                or path.startswith("/api/otel/")
+            )
+        )
+
+        if should_trace:
+            from opentelemetry import context as otel_context
+            from opentelemetry.trace import SpanKind, Status, StatusCode
+            from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+
+            parent_ctx = TraceContextTextMapPropagator().extract(carrier=dict(request.headers))
+            token = otel_context.attach(parent_ctx)
+            try:
+                with telemetry_otel.trace_span(
+                    f"HTTP {request.method} {path}",
+                    {
+                        "http.request.method": request.method,
+                        "url.path": path,
+                    },
+                    kind=SpanKind.SERVER,
+                ) as span:
+                    trace_id = telemetry_otel.current_trace_id()
+                    response = await call_next(request)
+                    telemetry_otel.set_span_attributes(
+                        span, {"http.response.status_code": response.status_code}
+                    )
+                    if response.status_code >= 500:
+                        span.set_status(Status(StatusCode.ERROR, f"HTTP {response.status_code}"))
+                    if trace_id:
+                        response.headers["X-Trace-Id"] = trace_id
+            finally:
+                otel_context.detach(token)
+        else:
+            response = await call_next(request)
+
+        if path == "/" or path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-store, must-revalidate"
         return response
 
@@ -379,6 +433,7 @@ def create_app(
         critic_cfg = critic_tools.resolve_critic_config()
         ext_cfg = spec_extractor.resolve_extractor_config()
         colab_cli_available = colab_cli_runner.resolve_colab_bin() is not None
+        otel_status = telemetry_otel.get_otel_status()
         return {
             "status": "ok",
             "blender_available": blender_ok,
@@ -396,11 +451,56 @@ def create_app(
             "benchmark_case_count": len(cases),
             "benchmark_run_count": len(runs),
             "active_tasks": sum(1 for t in tasks_state.values() if t["status"] == "running"),
+            "otel_enabled": otel_status["enabled"],
+            "otel_otlp_configured": otel_status["otlp_configured"],
+            "otel_trace_count": otel_status["trace_count"],
+            "vbench_official_available": video_benchmark.resolve_vbench_python() is not None,
         }
 
     @app.get("/api/metrics/config")
     async def get_metrics_config() -> dict[str, Any]:
         return metrics_config.get_metrics_overview()
+
+    @app.get("/api/video-benchmark/status")
+    async def get_video_benchmark_status() -> dict[str, Any]:
+        return await asyncio.to_thread(video_benchmark.check_video_benchmark_status)
+
+    @app.get("/api/otel/status")
+    async def get_otel_status_endpoint() -> dict[str, Any]:
+        status = telemetry_otel.get_otel_status()
+        status["metrics_snapshot"] = telemetry_otel.get_metrics_snapshot()
+        return status
+
+    @app.get("/api/otel/traces")
+    async def list_otel_traces(
+        job_id: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        cleaned_job_id = job_id.strip() if job_id and job_id.strip() else None
+        return {"traces": telemetry_otel.list_traces(job_id=cleaned_job_id, limit=limit)}
+
+    @app.get("/api/otel/traces/{trace_id}")
+    async def get_otel_trace_detail(
+        trace_id: str,
+        format: str = Query(default="ui", pattern="^(ui|otlp)$"),  # noqa: A002
+    ) -> Any:
+        detail = telemetry_otel.get_trace_detail(trace_id.strip())
+        if detail is None:
+            raise HTTPException(status_code=404, detail=f"Trace '{trace_id}' not found.")
+        if format == "otlp":
+            otlp_payload = telemetry_otel.spans_to_otlp_payload(detail["spans"])
+            return Response(
+                content=json.dumps(otlp_payload, indent=2, ensure_ascii=False) + "\n",
+                media_type="application/json",
+                headers={
+                    "Content-Disposition": f'attachment; filename="trace_{trace_id[:16]}.otlp.json"',
+                },
+            )
+        return detail
+
+    @app.get("/api/otel/metrics")
+    async def get_otel_metrics() -> dict[str, Any]:
+        return telemetry_otel.get_metrics_snapshot()
 
     @app.get("/api/colab/status")
     async def get_colab_cli_status() -> dict[str, Any]:
@@ -617,6 +717,7 @@ def create_app(
                     **rev,
                     "preview_frame_urls": preview_urls,
                     "videos": videos,
+                    "video_benchmarks": video_benchmark.load_video_benchmark_reports(rev_dir),
                     "blend_url": blend_url,
                     "colab_notebook_url": colab_url,
                 }
@@ -955,9 +1056,12 @@ def create_app(
             "revision": valid_rev,
             "mode": "final",
             "render_engine": req.render_engine,
+            "render_profile": req.render_profile,
             "created_at": _utc_now(),
             "updated_at": _utc_now(),
-            "events": [f"Starting local {req.render_engine} MP4 render for {valid_id}/{valid_rev}."],
+            "events": [
+                f"Starting local {req.render_engine} ({req.render_profile}) MP4 render for {valid_id}/{valid_rev}."
+            ],
             "error": None,
         }
         tasks_state[task_id] = task_rec
@@ -982,6 +1086,7 @@ def create_app(
                 ]
                 env = blender_tools.build_sandboxed_env(rev_dir, mode="final")
                 env["CODE2VIDEO_RENDER_ENGINE"] = req.render_engine
+                env["CODE2VIDEO_LOCAL_RENDER_PROFILE"] = req.render_profile
                 if req.samples is not None:
                     env["CODE2VIDEO_FINAL_MAX_SAMPLES"] = str(req.samples)
 
@@ -1039,6 +1144,27 @@ def create_app(
                 task_rec["events"].append(
                     f"Rendered final.mp4 ({mp4_path.stat().st_size:,} bytes)."
                 )
+                if os.getenv("CODE2VIDEO_AUTO_VIDEO_BENCHMARK", "1").strip().lower() not in ("0", "false", "off"):
+                    try:
+                        ref_paths = [
+                            Path(r["stored_path"])
+                            for r in job_store.list_reference_images(job_id=valid_id, jobs_root=resolved_jobs)
+                            if r.get("stored_path")
+                        ]
+                        vb_rep = await asyncio.to_thread(
+                            video_benchmark.evaluate_video_vbench,
+                            mp4_path,
+                            reference_image_paths=ref_paths,
+                            backend="auto",
+                            job_id=valid_id,
+                            revision=valid_rev,
+                        )
+                        video_benchmark.save_video_benchmark_report(rev_dir, vb_rep)
+                        task_rec["events"].append(
+                            f"VBench ({vb_rep['backend_used']}): overall={vb_rep['overall_score']:.3f} ({'PASS' if vb_rep['passed'] else 'NEEDS WORK'})."
+                        )
+                    except Exception as vb_exc:
+                        task_rec["events"].append(f"Auto VBench skipped: {vb_exc}")
                 task_rec["video_url"] = f"/api/jobs/{valid_id}/revisions/{valid_rev}/media/final.mp4"
                 task_rec["status"] = "completed"
                 task_rec["updated_at"] = _utc_now()
@@ -1214,6 +1340,27 @@ def create_app(
                 task_rec["events"].append(
                     f"Completed Colab {req.gpu} Cycles render ({res['size_bytes']:,} bytes)."
                 )
+                if os.getenv("CODE2VIDEO_AUTO_VIDEO_BENCHMARK", "1").strip().lower() not in ("0", "false", "off"):
+                    try:
+                        ref_paths = [
+                            Path(r["stored_path"])
+                            for r in job_store.list_reference_images(job_id=valid_id, jobs_root=resolved_jobs)
+                            if r.get("stored_path")
+                        ]
+                        vb_rep = await asyncio.to_thread(
+                            video_benchmark.evaluate_video_vbench,
+                            Path(res["mp4_path"]),
+                            reference_image_paths=ref_paths,
+                            backend="auto",
+                            job_id=valid_id,
+                            revision=valid_rev,
+                        )
+                        video_benchmark.save_video_benchmark_report(rev_dir, vb_rep)
+                        task_rec["events"].append(
+                            f"VBench ({vb_rep['backend_used']}): overall={vb_rep['overall_score']:.3f} ({'PASS' if vb_rep['passed'] else 'NEEDS WORK'})."
+                        )
+                    except Exception as vb_exc:
+                        task_rec["events"].append(f"Auto VBench skipped: {vb_exc}")
                 task_rec["status"] = "completed"
                 task_rec["updated_at"] = _utc_now()
             except Exception as exc:
@@ -1229,6 +1376,176 @@ def create_app(
             "gpu": req.gpu,
             "status": "running",
         }
+
+    @app.get("/api/jobs/{job_id}/revisions/{rev}/video-benchmark")
+    async def get_revision_video_benchmarks(job_id: str, rev: str) -> dict[str, Any]:
+        try:
+            valid_id = job_store.validate_identifier(job_id, "job_id")
+            valid_rev = job_store.validate_identifier(rev, "revision")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rev_dir = resolved_jobs / valid_id / "revisions" / valid_rev
+        if not rev_dir.is_dir():
+            raise HTTPException(status_code=404, detail=f"Revision '{valid_rev}' not found for job '{valid_id}'.")
+        return {
+            "job_id": valid_id,
+            "revision": valid_rev,
+            "reports": video_benchmark.load_video_benchmark_reports(rev_dir),
+        }
+
+    @app.post("/api/jobs/{job_id}/revisions/{rev}/video-benchmark")
+    async def run_revision_video_benchmark(
+        job_id: str,
+        rev: str,
+        body: VideoBenchmarkRequest | None = None,
+    ) -> dict[str, Any]:
+        try:
+            valid_id = job_store.validate_identifier(job_id, "job_id")
+            valid_rev = job_store.validate_identifier(rev, "revision")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        rev_dir = resolved_jobs / valid_id / "revisions" / valid_rev
+        if not rev_dir.is_dir():
+            raise HTTPException(status_code=404, detail=f"Revision '{valid_rev}' not found for job '{valid_id}'.")
+
+        req = body or VideoBenchmarkRequest()
+        if req.video_filename:
+            candidate_name = Path(req.video_filename).name
+            if not candidate_name.lower().endswith(".mp4"):
+                raise HTTPException(status_code=400, detail="video_filename must be an .mp4 file.")
+            video_path = rev_dir / candidate_name
+        else:
+            video_path = (
+                rev_dir / "final_cycles_1080p.mp4"
+                if (rev_dir / "final_cycles_1080p.mp4").is_file()
+                else rev_dir / "final.mp4"
+            )
+        if not video_path.is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Target MP4 '{video_path.name}' not found in {valid_id}/{valid_rev}. Render a video first.",
+            )
+
+        if req.backend == "vbench_colab_t4":
+            cli_status = await asyncio.to_thread(colab_cli_runner.check_colab_cli_status)
+            if not cli_status.get("installed"):
+                raise HTTPException(status_code=400, detail=cli_status.get("message") or "google-colab-cli not installed.")
+            if not cli_status.get("authenticated"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Google Colab CLI is not signed in yet. Click 'Sign In Colab' in Studio UI to authenticate for Free Tier T4 GPU VBench.",
+                )
+
+        task_id = f"vb_{uuid.uuid4().hex[:8]}"
+        task_rec: dict[str, Any] = {
+            "task_id": task_id,
+            "kind": "video_benchmark",
+            "status": "running",
+            "job_id": valid_id,
+            "revision": valid_rev,
+            "video_filename": video_path.name,
+            "backend": req.backend,
+            "created_at": _utc_now(),
+            "updated_at": _utc_now(),
+            "events": [f"Starting VBench ({req.backend}) evaluation on {video_path.name}..."],
+            "error": None,
+        }
+        tasks_state[task_id] = task_rec
+
+        def _on_vb_progress(msg: str) -> None:
+            task_rec["events"].append(msg)
+            task_rec["updated_at"] = _utc_now()
+
+        async def _run_vb() -> None:
+            try:
+                ref_paths = [
+                    Path(r["stored_path"])
+                    for r in job_store.list_reference_images(job_id=valid_id, jobs_root=resolved_jobs)
+                    if r.get("stored_path")
+                ]
+                report = await asyncio.to_thread(
+                    video_benchmark.evaluate_video_vbench,
+                    video_path,
+                    reference_image_paths=ref_paths,
+                    dimensions=req.dimensions,
+                    backend=req.backend,
+                    job_id=valid_id,
+                    revision=valid_rev,
+                    rev_dir=rev_dir,
+                    progress_cb=_on_vb_progress,
+                )
+                video_benchmark.save_video_benchmark_report(rev_dir, report)
+                task_rec["result"] = report
+                task_rec["events"].append(
+                    f"Completed VBench ({report['backend_used']} / {report.get('device', 'cpu')}): overall={report['overall_score']:.3f} in {report['elapsed_seconds']}s."
+                )
+                task_rec["status"] = "completed"
+                task_rec["updated_at"] = _utc_now()
+            except Exception as exc:
+                task_rec["status"] = "failed"
+                task_rec["error"] = f"{type(exc).__name__}: {exc}"
+                task_rec["updated_at"] = _utc_now()
+
+        asyncio.create_task(_run_vb())
+        return {
+            "task_id": task_id,
+            "job_id": valid_id,
+            "revision": valid_rev,
+            "video_filename": video_path.name,
+            "backend": req.backend,
+            "status": "running",
+        }
+
+    @app.get("/api/jobs/{job_id}/revisions/{rev}/vbench-colab-notebook")
+    async def download_vbench_colab_notebook(
+        job_id: str,
+        rev: str,
+        video_filename: str | None = Query(default=None),
+        dimensions: str | None = Query(default=None),
+    ) -> Response:
+        try:
+            valid_id = job_store.validate_identifier(job_id, "job_id")
+            valid_rev = job_store.validate_identifier(rev, "revision")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        rev_dir = resolved_jobs / valid_id / "revisions" / valid_rev
+        if not rev_dir.is_dir():
+            raise HTTPException(status_code=404, detail=f"Revision '{valid_rev}' not found for job '{valid_id}'.")
+
+        if video_filename:
+            vpath = rev_dir / Path(video_filename).name
+        else:
+            vpath = (
+                rev_dir / "final_cycles_1080p.mp4"
+                if (rev_dir / "final_cycles_1080p.mp4").is_file()
+                else rev_dir / "final.mp4"
+            )
+        if not vpath.is_file():
+            raise HTTPException(status_code=404, detail=f"Target MP4 '{vpath.name}' not found.")
+
+        dim_list = (
+            [d.strip() for d in dimensions.split(",") if d.strip()]
+            if dimensions and dimensions.strip()
+            else video_benchmark.ALL_DIMENSION_KEYS
+        )
+        refs = job_store.list_reference_images(job_id=valid_id, jobs_root=resolved_jobs)
+        first_ref = Path(refs[0]["stored_path"]) if refs and refs[0].get("stored_path") else None
+
+        nb_bytes = colab_cli_runner.build_colab_vbench_notebook_bytes(
+            job_id=valid_id,
+            rev=valid_rev,
+            video_path=vpath,
+            dimensions=dim_list,
+            reference_image_path=first_ref,
+        )
+        filename = f"colab_vbench_{valid_id}_{valid_rev}.ipynb"
+        return Response(
+            content=nb_bytes,
+            media_type="application/x-ipynb+json",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     @app.get("/api/benchmarks/cases")
     async def list_benchmark_cases(track: str | None = Query(default=None)) -> dict[str, Any]:
@@ -1403,88 +1720,102 @@ def create_app(
             if critic_cfg.base_url:
                 os.environ["CRITIC_BASE_URL"] = critic_cfg.base_url
             try:
-                agent = create_agent(model_name=gen_model)
-                runner = Runner(
-                    app_name="ads_3d_studio",
-                    agent=agent,
-                    session_service=InMemorySessionService(),
-                    artifact_service=InMemoryArtifactService(),
-                    auto_create_session=True,
-                )
-                effective_prompt = (
-                    commercial_spec.compile_commercial_prompt(prompt.strip(), parsed_spec)
-                    if parsed_spec is not None
-                    else prompt.strip()
-                )
-                lines = [
-                    f"Target pre-allocated job_id={job_id}.",
-                    "User Commercial Brief:",
-                    effective_prompt,
-                ]
-                if registered_refs:
-                    lines.append("Registered reference images (call register_reference_image to inject visually if needed):")
-                    for ref in registered_refs:
+                with telemetry_otel.trace_span(
+                    "code2video.agent.session",
+                    {
+                        "code2video.job_id": job_id,
+                        "code2video.task_id": task_id,
+                        "code2video.render.mode": mode,
+                        "gen_ai.request.model": gen_model,
+                    },
+                ) as session_span:
+                    task_rec["trace_id"] = telemetry_otel.current_trace_id()
+                    agent = create_agent(model_name=gen_model)
+                    runner = Runner(
+                        app_name="ads_3d_studio",
+                        agent=agent,
+                        session_service=InMemorySessionService(),
+                        artifact_service=InMemoryArtifactService(),
+                        auto_create_session=True,
+                    )
+                    effective_prompt = (
+                        commercial_spec.compile_commercial_prompt(prompt.strip(), parsed_spec)
+                        if parsed_spec is not None
+                        else prompt.strip()
+                    )
+                    lines = [
+                        f"Target pre-allocated job_id={job_id}.",
+                        "User Commercial Brief:",
+                        effective_prompt,
+                    ]
+                    if registered_refs:
+                        lines.append("Registered reference images (call register_reference_image to inject visually if needed):")
+                        for ref in registered_refs:
+                            lines.append(
+                                f"  - source_path={ref['stored_path']}, role={ref['role']!r}, notes={ref['notes']!r}"
+                            )
+                    if mode == "preview":
                         lines.append(
-                            f"  - source_path={ref['stored_path']}, role={ref['role']!r}, notes={ref['notes']!r}"
+                            "Render Mode: Run preview + Vision Critic refinement, and STOP once Critic passes (do not run render_final_revision)."
                         )
-                if mode == "preview":
-                    lines.append(
-                        "Render Mode: Run preview + Vision Critic refinement, and STOP once Critic passes (do not run render_final_revision)."
-                    )
-                elif mode == "colab_cycles":
-                    lines.append(
-                        "Render Mode: Run local preview + L2/Phase 1-2 gates + Vision Critic refinement to produce a Cycles-ready final.blend, then STOP (do not run heavy local render_final_revision; final GPU rendering will be pushed to Google Colab Free Tier T4 GPU)."
-                    )
-                else:
-                    lines.append(
-                        "Render Mode: Complete storyboard, preview + Vision Critic refinement, and render_final_revision for final MP4."
-                    )
-                msg = types.Content(role="user", parts=[types.Part.from_text(text="\n".join(lines))])
-                events: list[Any] = []
-                async for ev in runner.run_async(
-                    user_id="studio_user",
-                    session_id=f"studio_{task_id}",
-                    new_message=msg,
-                ):
-                    events.append(ev)
-                    for fn_call in ev.get_function_calls():
-                        task_rec["events"].append(f"Tool call: {fn_call.name}")
-                        task_rec["updated_at"] = _utc_now()
-                detected = _extract_job_id_from_events(events)
-                if detected:
-                    task_rec["job_id"] = detected
-                if mode == "colab_cycles":
-                    try:
-                        active_rev = job_store.read_active_revision(
-                            job_id=task_rec["job_id"], jobs_root=resolved_jobs
+                    elif mode == "colab_cycles":
+                        lines.append(
+                            "Render Mode: Run local preview + L2/Phase 1-2 gates + Vision Critic refinement to produce a Cycles-ready final.blend, then STOP (do not run heavy local render_final_revision; final GPU rendering will be pushed to Google Colab Free Tier T4 GPU)."
                         )
-                        rev_name = active_rev["revision"]
-                        rev_dir = resolved_jobs / task_rec["job_id"] / "revisions" / rev_name
-                        blend_path = rev_dir / "final.blend"
-                        if blend_path.is_file():
-                            tel = active_rev.get("telemetry") or {}
-                            fr = tel.get("frame_range") or [1, 240]
-                            nb_bytes = _build_colab_notebook_bytes(
-                                task_rec["job_id"],
-                                rev_name,
-                                blend_path,
-                                fps=int(tel.get("fps") or 24),
-                                frame_start=int(fr[0]),
-                                frame_end=int(fr[1]),
+                    else:
+                        lines.append(
+                            "Render Mode: Complete storyboard, preview + Vision Critic refinement, and render_final_revision for final MP4."
+                        )
+                    msg = types.Content(role="user", parts=[types.Part.from_text(text="\n".join(lines))])
+                    events: list[Any] = []
+                    async for ev in runner.run_async(
+                        user_id="studio_user",
+                        session_id=f"studio_{task_id}",
+                        new_message=msg,
+                    ):
+                        events.append(ev)
+                        for fn_call in ev.get_function_calls():
+                            task_rec["events"].append(f"Tool call: {fn_call.name}")
+                            task_rec["updated_at"] = _utc_now()
+                    detected = _extract_job_id_from_events(events)
+                    if detected:
+                        task_rec["job_id"] = detected
+                        telemetry_otel.set_span_attributes(session_span, {"code2video.job_id": detected})
+                    if mode == "colab_cycles":
+                        try:
+                            active_rev = job_store.read_active_revision(
+                                job_id=task_rec["job_id"], jobs_root=resolved_jobs
                             )
-                            nb_file = rev_dir / f"colab_cycles_{task_rec['job_id']}_{rev_name}.ipynb"
-                            nb_file.write_bytes(nb_bytes)
-                            task_rec["colab_notebook_url"] = (
-                                f"/api/jobs/{task_rec['job_id']}/revisions/{rev_name}/colab-notebook"
-                            )
-                            task_rec["events"].append(
-                                f"Packaged Colab Free Tier T4 GPU notebook for {rev_name}; ready to push to Colab."
-                            )
-                    except Exception as nb_exc:
-                        task_rec["events"].append(f"Colab notebook packaging note: {nb_exc}")
-                task_rec["status"] = "completed"
-                task_rec["updated_at"] = _utc_now()
+                            rev_name = active_rev["revision"]
+                            rev_dir = resolved_jobs / task_rec["job_id"] / "revisions" / rev_name
+                            blend_path = rev_dir / "final.blend"
+                            if blend_path.is_file():
+                                tel = active_rev.get("telemetry") or {}
+                                fr = tel.get("frame_range") or [1, 240]
+                                nb_bytes = _build_colab_notebook_bytes(
+                                    task_rec["job_id"],
+                                    rev_name,
+                                    blend_path,
+                                    fps=int(tel.get("fps") or 24),
+                                    frame_start=int(fr[0]),
+                                    frame_end=int(fr[1]),
+                                )
+                                nb_file = rev_dir / f"colab_cycles_{task_rec['job_id']}_{rev_name}.ipynb"
+                                nb_file.write_bytes(nb_bytes)
+                                task_rec["colab_notebook_url"] = (
+                                    f"/api/jobs/{task_rec['job_id']}/revisions/{rev_name}/colab-notebook"
+                                )
+                                task_rec["events"].append(
+                                    f"Packaged Colab Free Tier T4 GPU notebook for {rev_name}; ready to push to Colab."
+                                )
+                        except Exception as nb_exc:
+                            task_rec["events"].append(f"Colab notebook packaging note: {nb_exc}")
+                    telemetry_otel.set_span_attributes(session_span, {"code2video.status": "completed"})
+                    telemetry_otel.record_agent_run(status="completed", mode=mode)
+                    task_rec["status"] = "completed"
+                    task_rec["updated_at"] = _utc_now()
             except Exception as exc:
+                telemetry_otel.record_agent_run(status="failed", mode=mode)
                 task_rec["status"] = "failed"
                 task_rec["error"] = f"{type(exc).__name__}: {exc}"
                 task_rec["updated_at"] = _utc_now()
@@ -1540,36 +1871,50 @@ def create_app(
             if critic_cfg.base_url:
                 os.environ["CRITIC_BASE_URL"] = critic_cfg.base_url
             try:
-                agent = create_agent(model_name=gen_model)
-                runner = Runner(
-                    app_name="ads_3d_studio",
-                    agent=agent,
-                    session_service=InMemorySessionService(),
-                    artifact_service=InMemoryArtifactService(),
-                    auto_create_session=True,
-                )
-                suffix = (
-                    "Stop after preview + Vision Critic."
-                    if body.mode == "preview"
-                    else "Verify with Critic and run render_final_revision for final MP4."
-                )
-                prompt_text = (
-                    f"Target job_id={valid_id}. Follow-up revision request:\n"
-                    f"{body.edit_prompt.strip()}\n\n"
-                    f"Use read_job_script and patch_job_script to preserve untouched geometry. {suffix}"
-                )
-                msg = types.Content(role="user", parts=[types.Part.from_text(text=prompt_text)])
-                async for ev in runner.run_async(
-                    user_id="studio_user",
-                    session_id=f"studio_{task_id}",
-                    new_message=msg,
-                ):
-                    for fn_call in ev.get_function_calls():
-                        task_rec["events"].append(f"Tool call: {fn_call.name}")
-                        task_rec["updated_at"] = _utc_now()
-                task_rec["status"] = "completed"
-                task_rec["updated_at"] = _utc_now()
+                with telemetry_otel.trace_span(
+                    "code2video.agent.session",
+                    {
+                        "code2video.job_id": valid_id,
+                        "code2video.task_id": task_id,
+                        "code2video.render.mode": body.mode,
+                        "code2video.session.kind": "revise",
+                        "gen_ai.request.model": gen_model,
+                    },
+                ) as revise_span:
+                    task_rec["trace_id"] = telemetry_otel.current_trace_id()
+                    agent = create_agent(model_name=gen_model)
+                    runner = Runner(
+                        app_name="ads_3d_studio",
+                        agent=agent,
+                        session_service=InMemorySessionService(),
+                        artifact_service=InMemoryArtifactService(),
+                        auto_create_session=True,
+                    )
+                    suffix = (
+                        "Stop after preview + Vision Critic."
+                        if body.mode == "preview"
+                        else "Verify with Critic and run render_final_revision for final MP4."
+                    )
+                    prompt_text = (
+                        f"Target job_id={valid_id}. Follow-up revision request:\n"
+                        f"{body.edit_prompt.strip()}\n\n"
+                        f"Use read_job_script and patch_job_script to preserve untouched geometry. {suffix}"
+                    )
+                    msg = types.Content(role="user", parts=[types.Part.from_text(text=prompt_text)])
+                    async for ev in runner.run_async(
+                        user_id="studio_user",
+                        session_id=f"studio_{task_id}",
+                        new_message=msg,
+                    ):
+                        for fn_call in ev.get_function_calls():
+                            task_rec["events"].append(f"Tool call: {fn_call.name}")
+                            task_rec["updated_at"] = _utc_now()
+                    telemetry_otel.set_span_attributes(revise_span, {"code2video.status": "completed"})
+                    telemetry_otel.record_agent_run(status="completed", mode=body.mode)
+                    task_rec["status"] = "completed"
+                    task_rec["updated_at"] = _utc_now()
             except Exception as exc:
+                telemetry_otel.record_agent_run(status="failed", mode=body.mode)
                 task_rec["status"] = "failed"
                 task_rec["error"] = f"{type(exc).__name__}: {exc}"
                 task_rec["updated_at"] = _utc_now()

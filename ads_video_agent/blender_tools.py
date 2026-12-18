@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import weakref
 from pathlib import Path
 from typing import Any, Optional
@@ -14,7 +15,7 @@ from typing import Any, Optional
 from google.adk.tools import ToolContext
 from google.genai import types
 
-from . import code_governance, job_store
+from . import code_governance, job_store, telemetry_otel
 
 RUNNER_PATH = Path(__file__).resolve().parent / "blender_runner.py"
 DEFAULT_MACOS_BLENDER = "/Applications/Blender.app/Contents/MacOS/Blender"
@@ -81,6 +82,10 @@ def build_sandboxed_env(output_dir: Path, mode: str) -> dict[str, str]:
     )
     for opt_key in (
         "CODE2VIDEO_RENDER_ENGINE",
+        "CODE2VIDEO_LOCAL_RENDER_PROFILE",
+        "CODE2VIDEO_CYCLES_UPGRADE_GLASS",
+        "CODE2VIDEO_HW_ENCODE",
+        "CODE2VIDEO_METALRT",
         "CODE2VIDEO_PREVIEW_WIDTH",
         "CODE2VIDEO_PREVIEW_HEIGHT",
         "CODE2VIDEO_PREVIEW_SAMPLES",
@@ -358,87 +363,144 @@ async def run_blender_script(
     env = build_sandboxed_env(rev_ctx.rev_dir, mode=mode)
 
     lock = _get_render_lock()
-    async with lock:
-        try:
-            proc = await asyncio.to_thread(
-                subprocess.run,
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=timeout_sec,
-                env=env,
+    t_run_start = time.monotonic()
+    with telemetry_otel.trace_span(
+        "code2video.blender.run",
+        {
+            "code2video.job_id": rev_ctx.job_id,
+            "code2video.revision": rev_ctx.revision,
+            "code2video.render.mode": mode,
+            "code2video.render.engine": env.get("CODE2VIDEO_RENDER_ENGINE", "BLENDER_EEVEE"),
+            "code2video.render.profile": env.get("CODE2VIDEO_LOCAL_RENDER_PROFILE", "balanced"),
+            "code2video.l4.param_ratio": (m14_stats or {}).get("parameterization_ratio"),
+            "code2video.l4.median_step_pct": (m16_stats or {}).get("median_step_pct"),
+        },
+    ) as span:
+        async with lock:
+            try:
+                proc = await asyncio.to_thread(
+                    subprocess.run,
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=timeout_sec,
+                    env=env,
+                )
+            except subprocess.TimeoutExpired as exc:
+                elapsed_ms = (time.monotonic() - t_run_start) * 1000.0
+                stdout_txt = (
+                    exc.stdout.decode("utf-8", errors="replace")
+                    if isinstance(exc.stdout, bytes)
+                    else (exc.stdout or "")
+                )
+                stderr_txt = (
+                    exc.stderr.decode("utf-8", errors="replace")
+                    if isinstance(exc.stderr, bytes)
+                    else (exc.stderr or "")
+                )
+                log_path = rev_ctx.rev_dir / "blender.log"
+                log_path.write_text(
+                    f"=== STDOUT ===\n{stdout_txt}\n=== STDERR ===\n{stderr_txt}\n",
+                    encoding="utf-8",
+                )
+                job_store.update_revision_status(rev_ctx, "timeout")
+                telemetry_otel.set_span_attributes(span, {"code2video.status": "timeout"})
+                telemetry_otel.record_blender_duration(
+                    elapsed_ms,
+                    mode=mode,
+                    engine=env.get("CODE2VIDEO_RENDER_ENGINE", "BLENDER_EEVEE"),
+                    profile=env.get("CODE2VIDEO_LOCAL_RENDER_PROFILE", "balanced"),
+                    status="timeout",
+                )
+                return {
+                    "status": "error",
+                    "job_id": rev_ctx.job_id,
+                    "revision": rev_ctx.revision,
+                    "error_summary": f"Blender execution timed out after {timeout_sec}s in {mode} mode.",
+                    "log_path": str(log_path),
+                }
+
+        log_path = rev_ctx.rev_dir / "blender.log"
+        log_path.write_text(
+            f"=== STDOUT ===\n{proc.stdout}\n=== STDERR ===\n{proc.stderr}\n",
+            encoding="utf-8",
+        )
+
+        if proc.returncode != 0:
+            elapsed_ms = (time.monotonic() - t_run_start) * 1000.0
+            summary = extract_error_summary(proc.stdout, proc.stderr)
+            job_store.update_revision_status(
+                rev_ctx,
+                "error",
+                extra={"exit_code": proc.returncode, "code_governance": governance_snapshot},
             )
-        except subprocess.TimeoutExpired as exc:
-            stdout_txt = (
-                exc.stdout.decode("utf-8", errors="replace")
-                if isinstance(exc.stdout, bytes)
-                else (exc.stdout or "")
+            telemetry_otel.set_span_attributes(
+                span, {"code2video.status": "error", "process.exit_code": proc.returncode}
             )
-            stderr_txt = (
-                exc.stderr.decode("utf-8", errors="replace")
-                if isinstance(exc.stderr, bytes)
-                else (exc.stderr or "")
+            telemetry_otel.record_blender_duration(
+                elapsed_ms,
+                mode=mode,
+                engine=env.get("CODE2VIDEO_RENDER_ENGINE", "BLENDER_EEVEE"),
+                profile=env.get("CODE2VIDEO_LOCAL_RENDER_PROFILE", "balanced"),
+                status="error",
             )
-            log_path = rev_ctx.rev_dir / "blender.log"
-            log_path.write_text(
-                f"=== STDOUT ===\n{stdout_txt}\n=== STDERR ===\n{stderr_txt}\n",
-                encoding="utf-8",
-            )
-            job_store.update_revision_status(rev_ctx, "timeout")
             return {
                 "status": "error",
                 "job_id": rev_ctx.job_id,
                 "revision": rev_ctx.revision,
-                "error_summary": f"Blender execution timed out after {timeout_sec}s in {mode} mode.",
+                "exit_code": proc.returncode,
+                "error_summary": summary,
+                "code_governance": governance_snapshot,
                 "log_path": str(log_path),
             }
 
-    log_path = rev_ctx.rev_dir / "blender.log"
-    log_path.write_text(
-        f"=== STDOUT ===\n{proc.stdout}\n=== STDERR ===\n{proc.stderr}\n",
-        encoding="utf-8",
-    )
-
-    if proc.returncode != 0:
-        summary = extract_error_summary(proc.stdout, proc.stderr)
-        job_store.update_revision_status(
-            rev_ctx,
-            "error",
-            extra={"exit_code": proc.returncode, "code_governance": governance_snapshot},
+        telemetry_path = rev_ctx.rev_dir / "telemetry.json"
+        telemetry = (
+            json.loads(telemetry_path.read_text(encoding="utf-8"))
+            if telemetry_path.is_file()
+            else None
         )
-        return {
-            "status": "error",
-            "job_id": rev_ctx.job_id,
-            "revision": rev_ctx.revision,
-            "exit_code": proc.returncode,
-            "error_summary": summary,
-            "code_governance": governance_snapshot,
-            "log_path": str(log_path),
-        }
-
-    telemetry_path = rev_ctx.rev_dir / "telemetry.json"
-    telemetry = (
-        json.loads(telemetry_path.read_text(encoding="utf-8"))
-        if telemetry_path.is_file()
-        else None
-    )
-    verification = verify_artifacts(rev_ctx.rev_dir, mode=mode, telemetry=telemetry)
-    if not verification["ok"]:
-        job_store.update_revision_status(
-            rev_ctx,
-            "verification_failed",
-            extra={"issues": verification["issues"], "code_governance": governance_snapshot},
+        verification = verify_artifacts(rev_ctx.rev_dir, mode=mode, telemetry=telemetry)
+        elapsed_ms = (time.monotonic() - t_run_start) * 1000.0
+        tel_dict = telemetry or {}
+        dr = verification.get("downstream_readiness") or {}
+        telemetry_otel.set_span_attributes(
+            span,
+            {
+                "code2video.render.engine": tel_dict.get("render_engine"),
+                "code2video.render.backend": tel_dict.get("render_backend"),
+                "code2video.render.profile": tel_dict.get("render_profile"),
+                "code2video.render.elapsed_s": tel_dict.get("elapsed_seconds"),
+                "code2video.l2.readiness_score": dr.get("readiness_score"),
+                "code2video.l2.cycles_ready": dr.get("cycles_ready"),
+                "code2video.l2.bvh_penetrations": tel_dict.get("bvh_penetration_count"),
+                "code2video.status": "success" if verification["ok"] else "verification_failed",
+            },
         )
-        return {
-            "status": "verification_failed",
-            "job_id": rev_ctx.job_id,
-            "revision": rev_ctx.revision,
-            "issues": verification["issues"],
-            "telemetry": telemetry,
-            "downstream_readiness": verification.get("downstream_readiness"),
-            "code_governance": governance_snapshot,
-            "log_path": str(log_path),
-        }
+        telemetry_otel.record_blender_duration(
+            elapsed_ms,
+            mode=mode,
+            engine=str(tel_dict.get("render_engine") or env.get("CODE2VIDEO_RENDER_ENGINE", "BLENDER_EEVEE")),
+            backend=str(tel_dict.get("render_backend") or "unknown"),
+            profile=str(tel_dict.get("render_profile") or env.get("CODE2VIDEO_LOCAL_RENDER_PROFILE", "balanced")),
+            status="success" if verification["ok"] else "verification_failed",
+        )
+        if not verification["ok"]:
+            job_store.update_revision_status(
+                rev_ctx,
+                "verification_failed",
+                extra={"issues": verification["issues"], "code_governance": governance_snapshot},
+            )
+            return {
+                "status": "verification_failed",
+                "job_id": rev_ctx.job_id,
+                "revision": rev_ctx.revision,
+                "issues": verification["issues"],
+                "telemetry": telemetry,
+                "downstream_readiness": verification.get("downstream_readiness"),
+                "code_governance": governance_snapshot,
+                "log_path": str(log_path),
+            }
 
     preview_dir = rev_ctx.rev_dir / "preview"
     preview_paths = sorted(preview_dir.glob("frame_*.png")) if preview_dir.is_dir() else []
@@ -570,13 +632,21 @@ async def render_final_revision(
             }
 
     note = revision_note or f"Final MP4 render of {current['revision']}"
-    result = await run_blender_script(
-        script=current["script"],
-        mode="final",
-        job_id=job_id,
-        revision_note=note,
-        tool_context=tool_context,
-    )
+    with telemetry_otel.trace_span(
+        "code2video.blender.render_final",
+        {
+            "code2video.job_id": job_id,
+            "code2video.revision": current["revision"],
+            "code2video.require_critic": bool(require_critic),
+        },
+    ):
+        result = await run_blender_script(
+            script=current["script"],
+            mode="final",
+            job_id=job_id,
+            revision_note=note,
+            tool_context=tool_context,
+        )
     if result.get("status") == "success" and result.get("revision"):
         verified = critic_report is not None
         try:
@@ -661,56 +731,81 @@ async def patch_job_script(
             }
         patched = patched.replace(target, replacement, 1)
 
-    result = await run_blender_script(
-        script=patched,
-        mode=mode,
-        job_id=job_id,
-        revision_note=revision_note,
-        tool_context=tool_context,
-    )
+    with telemetry_otel.trace_span(
+        "code2video.blender.patch",
+        {
+            "code2video.job_id": job_id,
+            "code2video.parent_revision": current["revision"],
+            "code2video.patch.edit_count": len(edits),
+            "code2video.render.mode": mode,
+        },
+    ) as patch_span:
+        result = await run_blender_script(
+            script=patched,
+            mode=mode,
+            job_id=job_id,
+            revision_note=revision_note,
+            tool_context=tool_context,
+        )
 
-    new_rev = result.get("revision")
-    regression = code_governance.compare_regression_gates(current, result)
-    gov = dict(result.get("code_governance") or {})
-    gov["M15_regression"] = regression
-    result["code_governance"] = gov
-    result["regression_report"] = regression
+        new_rev = result.get("revision")
+        regression = code_governance.compare_regression_gates(current, result)
+        gov = dict(result.get("code_governance") or {})
+        gov["M15_regression"] = regression
+        result["code_governance"] = gov
+        result["regression_report"] = regression
 
-    if new_rev:
-        try:
-            job_store.update_revision_meta(
+        if new_rev:
+            try:
+                job_store.update_revision_meta(
+                    job_id=job_id,
+                    revision=new_rev,
+                    extra={"code_governance": gov, "regression_report": regression},
+                )
+            except (ValueError, FileNotFoundError):
+                pass
+
+        if auto_rollback and regression["regression_detected"] and new_rev:
+            job_store.mark_revision_rolled_back(
                 job_id=job_id,
                 revision=new_rev,
-                extra={"code_governance": gov, "regression_report": regression},
+                rollback_to=current["revision"],
+                regression_report=regression,
             )
-        except (ValueError, FileNotFoundError):
-            pass
+            telemetry_otel.set_span_attributes(
+                patch_span,
+                {
+                    "code2video.revision": new_rev,
+                    "code2video.l4.rollback_triggered": True,
+                    "code2video.l4.regressed_checks": regression["regressed_checks"],
+                },
+            )
+            telemetry_otel.record_l4_rollback(reason="m15_regression")
+            return {
+                "status": "rolled_back_regression",
+                "job_id": job_id,
+                "revision": new_rev,
+                "rolled_back_to": current["revision"],
+                "regressed_checks": regression["regressed_checks"],
+                "regression_report": regression,
+                "code_governance": gov,
+                "telemetry": result.get("telemetry"),
+                "downstream_readiness": result.get("downstream_readiness"),
+                "error_summary": (
+                    f"Patch {new_rev} regressed previously passing gate(s) "
+                    f"{regression['regressed_checks']} and was automatically rolled back to "
+                    f"{current['revision']}. Re-apply a cleaner edit from {current['revision']}."
+                ),
+            }
 
-    if auto_rollback and regression["regression_detected"] and new_rev:
-        job_store.mark_revision_rolled_back(
-            job_id=job_id,
-            revision=new_rev,
-            rollback_to=current["revision"],
-            regression_report=regression,
+        telemetry_otel.set_span_attributes(
+            patch_span,
+            {
+                "code2video.revision": new_rev,
+                "code2video.l4.rollback_triggered": False,
+            },
         )
-        return {
-            "status": "rolled_back_regression",
-            "job_id": job_id,
-            "revision": new_rev,
-            "rolled_back_to": current["revision"],
-            "regressed_checks": regression["regressed_checks"],
-            "regression_report": regression,
-            "code_governance": gov,
-            "telemetry": result.get("telemetry"),
-            "downstream_readiness": result.get("downstream_readiness"),
-            "error_summary": (
-                f"Patch {new_rev} regressed previously passing gate(s) "
-                f"{regression['regressed_checks']} and was automatically rolled back to "
-                f"{current['revision']}. Re-apply a cleaner edit from {current['revision']}."
-            ),
-        }
-
-    return result
+        return result
 
 
 def read_job_script(job_id: str, revision: Optional[str] = None) -> dict[str, Any]:
